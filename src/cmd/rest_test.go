@@ -4,11 +4,13 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestRestFiberConfigDecodesEncodedChatJID guards the UnescapePath fix.
@@ -35,16 +37,31 @@ func TestRestFiberConfigDecodesEncodedChatJID(t *testing.T) {
 		"path param must be percent-decoded before reaching the handler")
 }
 
+// staticsWithMediaBeingSaved puts one saved file and one still being saved
+// under ./statics. It avoids t.TempDir: the file server keeps served files open
+// for a while, and Windows cannot delete an open file, which would fail the test.
+func staticsWithMediaBeingSaved(t *testing.T) {
+	dir, err := os.MkdirTemp("", "statics")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Chdir(dir)
+	require.NoError(t, os.MkdirAll("statics/media", 0o755))
+	require.NoError(t, os.WriteFile("statics/media/1752404751-a.mp4", []byte("saved"), 0o600))
+	require.NoError(t, os.WriteFile("statics/media/.download-123", []byte("partial"), 0o600))
+}
+
+func assertStaticsStatus(t *testing.T, app *fiber.App, path string, want int) {
+	t.Helper()
+	resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, path, nil))
+	require.NoError(t, err)
+	assert.Equal(t, want, resp.StatusCode, path)
+}
+
 // The statics route needs no sign-in, so it must not hand out media that is
-// still being saved and verified, however the request spells the path. The
-// symlink stands in for the short name Windows gives the same file. Saved media
-// stays available under any base path, including one with a leading dot.
+// still being saved and verified, however the request spells the path. Saved
+// media stays available under any base path, including one with a leading dot.
 func TestServeStaticsHidesMediaBeingSaved(t *testing.T) {
-	t.Chdir(t.TempDir())
-	assert.NoError(t, os.MkdirAll("statics/media", 0o755))
-	assert.NoError(t, os.WriteFile("statics/media/1752404751-a.mp4", []byte("saved"), 0o600))
-	assert.NoError(t, os.WriteFile("statics/media/.download-123", []byte("partial"), 0o600))
-	assert.NoError(t, os.Symlink(".download-123", "statics/media/DOWNLO~1"))
+	staticsWithMediaBeingSaved(t)
 
 	previous := config.AppBasePath
 	defer func() { config.AppBasePath = previous }()
@@ -59,12 +76,25 @@ func TestServeStaticsHidesMediaBeingSaved(t *testing.T) {
 			"/statics/media/%2Edownload-123":        fiber.StatusNotFound,
 			"/statics/media%2F.download-123":        fiber.StatusNotFound,
 			"/statics/x/../media/.download-123":     fiber.StatusNotFound,
-			"/statics/media/DOWNLO~1":               fiber.StatusNotFound,
 			"/statics/../../../media/.download-123": fiber.StatusNotFound,
 		} {
-			resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, basePath+path, nil))
-			assert.NoError(t, err)
-			assert.Equal(t, want, resp.StatusCode, basePath+path)
+			assertStaticsStatus(t, app, basePath+path, want)
 		}
 	}
+}
+
+// Windows opens .download-123 under its short name too, so the route must check
+// the name on disk. A symlink stands in for that short name.
+func TestServeStaticsHidesMediaBeingSavedUnderAnotherName(t *testing.T) {
+	staticsWithMediaBeingSaved(t)
+	if err := os.Symlink(".download-123", "statics/media/DOWNLO~1"); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("this account may not create symlinks: %v", err)
+		}
+		t.Fatal(err)
+	}
+	app := fiber.New(restFiberConfig(nil))
+	serveStatics(app)
+
+	assertStaticsStatus(t, app, "/statics/media/DOWNLO~1", fiber.StatusNotFound)
 }
