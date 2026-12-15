@@ -11,7 +11,6 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
-	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	fiberUtils "github.com/gofiber/fiber/v2/utils"
 	"github.com/sirupsen/logrus"
@@ -358,7 +357,6 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 
 		// Create new device instance
 		instance := NewDeviceInstance(jid, nil, newDeviceChatStorage(jid, m.storage))
-		instance.SetState(domainDevice.DeviceStateDisconnected)
 		m.applyStoreJID(instance, jid)
 		m.AddDevice(instance)
 	}
@@ -439,7 +437,6 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 			storageDeviceID = rec.JID
 		}
 		instance := NewDeviceInstance(rec.DeviceID, nil, newDeviceChatStorage(storageDeviceID, m.storage))
-		instance.SetState(domainDevice.DeviceStateDisconnected)
 		instance.displayName = rec.DisplayName
 		instance.jid = rec.JID
 
@@ -447,7 +444,7 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 		if existingByJID != nil {
 			if client := existingByJID.GetClient(); client != nil {
 				instance.SetClient(client)
-				instance.UpdateStateFromClient()
+				instance.RefreshIdentity()
 			}
 		}
 
@@ -494,7 +491,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 
 	inst := m.ensureInstance(deviceID)
 	if existing := inst.GetClient(); existing != nil {
-		inst.UpdateStateFromClient()
+		inst.RefreshIdentity()
 		return inst, nil
 	}
 
@@ -514,18 +511,10 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	client.EnableAutoReconnect = true
 	client.AutoTrustIdentity = true
 
-	// Configure proxy if specified
-	if config.WhatsappProxyURL != "" {
-		proxyOpts := whatsmeow.SetProxyOptions{
-			NoWebsocket: config.WhatsappProxyNoWebsocket,
-			OnlyLogin:   config.WhatsappProxyOnlyLogin,
-			NoMedia:     config.WhatsappProxyNoMedia,
-		}
-		if err := client.SetProxyAddress(config.WhatsappProxyURL, proxyOpts); err != nil {
-			logrus.Warnf("[DEVICE_MANAGER] Failed to set proxy for device %s: %v", deviceID, utils.RedactURLError(err, config.WhatsappProxyURL))
-		} else {
-			logrus.Infof("[DEVICE_MANAGER] Proxy configured for device %s: %s", deviceID, utils.RedactURLCredentials(config.WhatsappProxyURL))
-		}
+	if err := configureClientNetwork(client); err != nil {
+		logrus.Warnf("[DEVICE_MANAGER] Failed to set proxy for device %s: %v", deviceID, utils.RedactURLError(err, config.WhatsappProxyURL))
+	} else if config.WhatsappProxyURL != "" {
+		logrus.Infof("[DEVICE_MANAGER] Proxy configured for device %s: %s", deviceID, utils.RedactURLCredentials(config.WhatsappProxyURL))
 	}
 
 	repo := inst.GetChatStorage()
@@ -546,7 +535,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	})
 
 	inst.SetClient(client)
-	inst.UpdateStateFromClient()
+	inst.RefreshIdentity()
 
 	return inst, nil
 }

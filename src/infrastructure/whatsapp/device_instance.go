@@ -23,16 +23,12 @@ type DeviceInstance struct {
 	id              string
 	client          *whatsmeow.Client
 	chatStorageRepo domainChatStorage.IChatStorageRepository
-	state           domainDevice.DeviceState
 	displayName     string
 	phoneNumber     string
 	jid             string
 	proxyIP         string
 	createdAt       time.Time
 	onLoggedOut     func(deviceID string) // Callback for remote logout cleanup
-
-	checkMu sync.Mutex
-	check   *connectionCheck
 }
 
 func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceInstance {
@@ -47,7 +43,6 @@ func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRep
 		id:              deviceID,
 		client:          client,
 		chatStorageRepo: chatStorageRepo,
-		state:           domainDevice.DeviceStateDisconnected,
 		displayName:     display,
 		jid:             jid,
 		createdAt:       time.Now(),
@@ -70,16 +65,9 @@ func (d *DeviceInstance) GetChatStorage() domainChatStorage.IChatStorageReposito
 	return d.chatStorageRepo
 }
 
-func (d *DeviceInstance) SetState(state domainDevice.DeviceState) {
-	d.mu.Lock()
-	d.state = state
-	d.mu.Unlock()
-}
-
+// State reads the device's live connection. It never waits for a redial.
 func (d *DeviceInstance) State() domainDevice.DeviceState {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.state
+	return clientState(d.GetClient())
 }
 
 func (d *DeviceInstance) DisplayName() string {
@@ -110,7 +98,6 @@ func (d *DeviceInstance) SetClient(client *whatsmeow.Client) {
 	defer d.mu.Unlock()
 	d.client = client
 	d.refreshIdentityLocked()
-	d.state = domainDevice.DeviceStateDisconnected
 }
 
 // SetChatStorage swaps the chat storage repository for this device.
@@ -142,29 +129,11 @@ func (d *DeviceInstance) IsLoggedIn() bool {
 	return client.IsLoggedIn()
 }
 
-// UpdateStateFromClient refreshes the snapshot state from the live client and returns it.
-// Every reported device state comes from here.
-func (d *DeviceInstance) UpdateStateFromClient() domainDevice.DeviceState {
-	client := d.GetClient()
-
-	// whatsmeow leaves IsLoggedIn true when the socket drops, so it only counts while the
-	// client is connected.
-	state := domainDevice.DeviceStateDisconnected
-	if client != nil && d.connectedNow(client) {
-		state = domainDevice.DeviceStateConnected
-		if client.IsLoggedIn() {
-			state = domainDevice.DeviceStateLoggedIn
-		}
-	}
-
+// RefreshIdentity copies the JID and push name from the client's session.
+func (d *DeviceInstance) RefreshIdentity() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	// SetClient may have swapped the client since the read above.
-	if d.client == client {
-		d.state = state
-	}
 	d.refreshIdentityLocked()
-	return d.state
 }
 
 func (d *DeviceInstance) refreshIdentityLocked() {

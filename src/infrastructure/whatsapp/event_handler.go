@@ -9,7 +9,6 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
-	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/sirupsen/logrus"
@@ -81,7 +80,7 @@ func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
 		handleCallOffer(ctx, evt, chatStorageRepo, instance.JID(), client)
 	}
 
-	instance.UpdateStateFromClient()
+	instance.RefreshIdentity()
 }
 
 func handleDeleteForMe(ctx context.Context, evt *events.DeleteForMe, chatStorageRepo domainChatStorage.IChatStorageRepository, deviceID string, client *whatsmeow.Client) {
@@ -166,7 +165,6 @@ func handleLoggedOut(ctx context.Context, instance *DeviceInstance, chatStorageR
 	if client := instance.GetClient(); client != nil {
 		client.Disconnect()
 	}
-	instance.SetState(domainDevice.DeviceStateDisconnected)
 
 	if chatStorageRepo != nil {
 		if err := chatStorageRepo.TruncateAllDataWithLogging("REMOTE_LOGOUT"); err != nil {
@@ -190,7 +188,7 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 		return
 	}
 	if instance != nil {
-		instance.UpdateStateFromClient()
+		instance.RefreshIdentity()
 
 		// Persist updated JID/DisplayName to database after successful connection
 		// Skip if instance.ID looks like a JID (auto-created device) to avoid recreating deleted duplicates

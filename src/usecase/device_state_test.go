@@ -2,24 +2,31 @@ package usecase
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/websocket/v2"
 	"go.mau.fi/libsignal/ecc"
 	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/proto/waCert"
 	"go.mau.fi/whatsmeow/proto/waWa6"
 	"go.mau.fi/whatsmeow/socket"
-	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"go.mau.fi/whatsmeow/util/keys"
@@ -27,44 +34,55 @@ import (
 )
 
 const (
-	testDeviceID = "support-line"
+	testDeviceID = "6289605618749:1@s.whatsapp.net"
 	// testWait only bounds a failing run: every wait below ends on an event.
 	testWait = 10 * time.Second
 )
 
-// Intent: a device whose WhatsApp connection dropped is never reported as logged_in, and
-// reading its state does not wait for the redial.
+// Intent: a device is reported as logged_in only while WhatsApp has accepted its session on the
+// connection it has now, and reading its state does not wait for the redial.
 func TestDeviceStateFollowsConnection(t *testing.T) {
-	link := newWhatsAppLink(t)
-	client, devices := newPairedDevice(t, link)
-
-	if err := client.Connect(); err != nil {
-		t.Fatalf("connect: %v", err)
+	routes := map[string]func(*testing.T, *whatsAppLink){
+		"direct":        func(*testing.T, *whatsAppLink) {},
+		"through proxy": useProxy,
 	}
-	requireReportedState(t, devices, domainDevice.DeviceStateConnected)
+	for name, route := range routes {
+		t.Run(name, func(t *testing.T) {
+			link := newWhatsAppLink(t)
+			route(t, link)
+			client, devices := newPairedDevice(t)
+			requireReportedState(t, devices, domainDevice.DeviceStateDisconnected)
 
-	confirmLogin(client)
-	requireReportedState(t, devices, domainDevice.DeviceStateLoggedIn)
+			if err := client.Connect(); err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			requireReportedState(t, devices, domainDevice.DeviceStateConnected)
+			confirmLogin(t, client)
+			requireReportedState(t, devices, domainDevice.DeviceStateLoggedIn)
 
-	release := link.stallDials()
-	link.drop(t)
-	select {
-	case <-link.stalled:
-	case <-time.After(testWait):
-		t.Fatal("the client never redialed after the drop")
-	}
-	requireReportedState(t, devices, domainDevice.DeviceStateDisconnected)
+			release := link.stallDials(t)
+			link.drop(t)
+			select {
+			case <-link.stalled:
+			case <-time.After(testWait):
+				t.Fatal("the client never redialed after the drop")
+			}
+			requireReportedState(t, devices, domainDevice.DeviceStateDisconnected)
 
-	release()
-	if !client.WaitForConnection(testWait) {
-		t.Fatal("the client never reconnected")
-	}
-	// A read may still answer for the redial that just ended, so recovery is eventual.
-	deadline := time.Now().Add(testWait)
-	for one, listed := readStates(t, devices); one != domainDevice.DeviceStateLoggedIn || listed != one; one, listed = readStates(t, devices) {
-		if time.Now().After(deadline) {
-			t.Fatalf("after the reconnect GetDevice reports %q and ListDevices %q, want both logged_in", one, listed)
-		}
+			release()
+			if !client.WaitForConnection(testWait) {
+				t.Fatal("the client never reconnected")
+			}
+			requireReportedState(t, devices, domainDevice.DeviceStateConnected)
+
+			// whatsmeow announces a login after a few more queries, so the one of the dropped
+			// connection can arrive now.
+			client.DangerousInternals().DispatchEvent(&events.Connected{})
+			requireReportedState(t, devices, domainDevice.DeviceStateConnected)
+
+			confirmLogin(t, client)
+			requireReportedState(t, devices, domainDevice.DeviceStateLoggedIn)
+		})
 	}
 }
 
@@ -72,7 +90,7 @@ func TestDeviceStateFollowsConnection(t *testing.T) {
 // which callers read together with is_connected.
 func TestGetStatusKeepsLoginFlagAfterDrop(t *testing.T) {
 	link := newWhatsAppLink(t)
-	client, devices := newPairedDevice(t, link)
+	client, devices := newPairedDevice(t)
 	client.EnableAutoReconnect = false
 	dropped := make(chan struct{})
 	client.AddEventHandler(func(evt any) {
@@ -84,7 +102,7 @@ func TestGetStatusKeepsLoginFlagAfterDrop(t *testing.T) {
 	if err := client.Connect(); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	confirmLogin(client)
+	confirmLogin(t, client)
 	link.drop(t)
 	select {
 	case <-dropped:
@@ -101,33 +119,65 @@ func TestGetStatusKeepsLoginFlagAfterDrop(t *testing.T) {
 	}
 }
 
-func newPairedDevice(t *testing.T, link *whatsAppLink) (*whatsmeow.Client, domainDevice.IDeviceUsecase) {
+// newPairedDevice stores a paired session and lets the device manager build its client, as the
+// gateway does when it starts.
+func newPairedDevice(t *testing.T) (*whatsmeow.Client, domainDevice.IDeviceUsecase) {
 	t.Helper()
-	jid := types.NewADJID("6289605618749", 0, 1)
-	session := *store.NoopDevice
+	ctx := context.Background()
+	uri := sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "whatsmeow.db"), true, true)
+	container, err := sqlstore.New(ctx, sqlite.DriverName, uri, nil)
+	if err != nil {
+		t.Fatalf("create sqlstore: %v", err)
+	}
+	t.Cleanup(func() { _ = container.Close() })
+
+	jid, err := types.ParseJID(testDeviceID)
+	if err != nil {
+		t.Fatalf("parse JID: %v", err)
+	}
+	session := container.NewDevice()
 	session.ID = &jid
-	session.NoiseKey = keys.NewKeyPair()
+	session.Account = &waAdv.ADVSignedDeviceIdentity{
+		Details:             []byte{1},
+		AccountSignature:    make([]byte, 64),
+		AccountSignatureKey: make([]byte, 32),
+		DeviceSignature:     make([]byte, 64),
+	}
+	if err := session.Save(ctx); err != nil {
+		t.Fatalf("save session: %v", err)
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	client := whatsmeow.NewClient(&session, nil)
-	client.BackgroundEventCtx = ctx
-	client.SetWebsocketHTTPClient(&http.Client{Transport: &http.Transport{DialTLSContext: link.dial}})
-	t.Cleanup(func() {
-		cancel()
-		client.Disconnect()
-	})
-
-	manager := whatsapp.NewDeviceManager(nil, nil, nil)
-	manager.AddDevice(whatsapp.NewDeviceInstance(testDeviceID, client, nil))
+	manager := whatsapp.NewDeviceManager(container, nil, nil)
+	instance, err := manager.EnsureClient(ctx, testDeviceID)
+	if err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	client := instance.GetClient()
+	t.Cleanup(client.Disconnect)
 	return client, NewDeviceService(manager)
 }
 
-// confirmLogin hands the client the <success> stanza WhatsApp sends once it accepts a session.
-// Its context is over because the client follows up with queries the local server never answers.
-func confirmLogin(client *whatsmeow.Client) {
+// confirmLogin hands the client the <success> stanza WhatsApp sends once it accepts a session,
+// and returns when the client has announced it. The context is over because the client first
+// makes queries the local server never answers.
+func confirmLogin(t *testing.T, client *whatsmeow.Client) {
+	t.Helper()
+	announced := make(chan struct{})
+	id := client.AddEventHandler(func(evt any) {
+		if _, ok := evt.(*events.Connected); ok {
+			close(announced)
+		}
+	})
+	defer client.RemoveEventHandler(id)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	client.DangerousInternals().HandleConnectSuccess(ctx, &waBinary.Node{Tag: "success"})
+	select {
+	case <-announced:
+	case <-time.After(testWait):
+		t.Fatal("the client never announced the login")
+	}
 }
 
 func requireReportedState(t *testing.T, devices domainDevice.IDeviceUsecase, want domainDevice.DeviceState) {
@@ -168,10 +218,11 @@ func readStates(t *testing.T, devices domainDevice.IDeviceUsecase) (one, listed 
 	}
 }
 
-// whatsAppLink is the network between a client and a local server that answers WhatsApp's
+// whatsAppLink is the network between the gateway and a local server that answers WhatsApp's
 // handshake, so a test can cut the connection and stall the redial.
 type whatsAppLink struct {
 	server  string
+	proxy   string
 	stalled chan struct{}
 
 	mu   sync.Mutex
@@ -196,22 +247,70 @@ func newWhatsAppLink(t *testing.T) *whatsAppLink {
 			}
 		}
 	}))
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	issuer := httptest.NewTLSServer(http.NotFoundHandler())
+	issuer.Close()
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: issuer.TLS.Certificates})
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	go func() { _ = app.Listener(listener) }()
 	t.Cleanup(func() { _ = app.Shutdown() })
 
-	return &whatsAppLink{server: listener.Addr().String(), stalled: make(chan struct{}, 1)}
+	link := &whatsAppLink{server: listener.Addr().String(), stalled: make(chan struct{}, 1)}
+	// whatsmeow builds its clients' transports from this one.
+	transport := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{
+		DialContext:     link.dial,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	return link
 }
 
-func (l *whatsAppLink) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+// useProxy sends the gateway through an HTTP proxy that only reaches the local server.
+func useProxy(t *testing.T, link *whatsAppLink) {
+	t.Helper()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "web.whatsapp.com:443" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		server, err := net.Dial("tcp", link.server)
+		if err != nil {
+			t.Errorf("proxy: %v", err)
+			return
+		}
+		defer server.Close()
+		client, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("proxy: %v", err)
+			return
+		}
+		defer client.Close()
+		_, _ = io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n")
+		go func() {
+			_, _ = io.Copy(server, client)
+			_ = server.Close()
+		}()
+		_, _ = io.Copy(client, server)
+	}))
+	t.Cleanup(proxy.Close)
+	link.proxy = proxy.Listener.Addr().String()
+
+	proxyURL := config.WhatsappProxyURL
+	config.WhatsappProxyURL = proxy.URL
+	t.Cleanup(func() { config.WhatsappProxyURL = proxyURL })
+}
+
+func (l *whatsAppLink) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	l.mu.Lock()
 	gate := l.gate
 	l.mu.Unlock()
 	if gate != nil {
-		l.stalled <- struct{}{}
+		select {
+		case l.stalled <- struct{}{}:
+		default:
+		}
 		select {
 		case <-gate:
 		case <-ctx.Done():
@@ -219,8 +318,11 @@ func (l *whatsAppLink) dial(ctx context.Context, _, _ string) (net.Conn, error) 
 		}
 	}
 
+	if address != l.proxy {
+		address = l.server
+	}
 	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", l.server)
+	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
@@ -230,17 +332,21 @@ func (l *whatsAppLink) dial(ctx context.Context, _, _ string) (net.Conn, error) 
 	return conn, nil
 }
 
-func (l *whatsAppLink) stallDials() (release func()) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+// stallDials holds every new dial until release, which the test's cleanup also calls: a client
+// cannot disconnect while its dial is stalled.
+func (l *whatsAppLink) stallDials(t *testing.T) (release func()) {
 	gate := make(chan struct{})
+	l.mu.Lock()
 	l.gate = gate
-	return func() {
+	l.mu.Unlock()
+	release = sync.OnceFunc(func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		l.gate = nil
 		close(gate)
-	}
+	})
+	t.Cleanup(release)
+	return release
 }
 
 func (l *whatsAppLink) drop(t *testing.T) {
