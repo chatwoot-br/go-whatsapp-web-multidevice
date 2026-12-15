@@ -1,12 +1,12 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -58,14 +58,33 @@ func restFiberConfig(engine fiber.Views) fiber.Config {
 
 // serveStatics publishes ./statics without authentication. Received media is
 // written there under a hidden name until it is verified, so hidden files are
-// not served. The check reads the same normalized path the file server opens.
+// not served.
 func serveStatics(app *fiber.App) {
 	app.Static(config.AppBasePath+"/statics", "./statics", fiber.Static{
 		CacheDuration: 10 * time.Second,
 		Next: func(c *fiber.Ctx) bool {
-			return bytes.Contains(c.Context().Path(), []byte("/."))
+			// Same rule as fiber's: "/statics/../x" leaves a path shorter than
+			// the prefix, which the file server then opens whole.
+			path, prefix := string(c.Context().Path()), len(c.Route().Path)
+			if len(path) >= prefix {
+				path = path[prefix:]
+			}
+			return !isVisibleStatic(path)
 		},
 	})
+}
+
+// isVisibleStatic looks at the file's name on disk because Windows opens the
+// same file under other spellings, such as DOWNLO~1 for .download-123;
+// EvalSymlinks returns the real name there. IsLocal refuses the colon of NTFS
+// stream names.
+func isVisibleStatic(urlPath string) bool {
+	name := filepath.Join(".", filepath.FromSlash(urlPath))
+	if !filepath.IsLocal(name) {
+		return false
+	}
+	realPath, err := filepath.EvalSymlinks(filepath.Join("statics", name))
+	return err == nil && !strings.HasPrefix(filepath.Base(realPath), ".")
 }
 
 func restServer(_ *cobra.Command, _ []string) {

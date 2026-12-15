@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/assert"
 )
@@ -35,25 +36,35 @@ func TestRestFiberConfigDecodesEncodedChatJID(t *testing.T) {
 }
 
 // The statics route needs no sign-in, so it must not hand out media that is
-// still being saved and verified, however the request spells the path.
+// still being saved and verified, however the request spells the path. The
+// symlink stands in for the short name Windows gives the same file. Saved media
+// stays available under any base path, including one with a leading dot.
 func TestServeStaticsHidesMediaBeingSaved(t *testing.T) {
 	t.Chdir(t.TempDir())
 	assert.NoError(t, os.MkdirAll("statics/media", 0o755))
 	assert.NoError(t, os.WriteFile("statics/media/1752404751-a.mp4", []byte("saved"), 0o600))
 	assert.NoError(t, os.WriteFile("statics/media/.download-123", []byte("partial"), 0o600))
+	assert.NoError(t, os.Symlink(".download-123", "statics/media/DOWNLO~1"))
 
-	app := fiber.New(restFiberConfig(nil))
-	serveStatics(app)
+	previous := config.AppBasePath
+	defer func() { config.AppBasePath = previous }()
+	for _, basePath := range []string{"", "/gowa", "/.gowa/whatsapp-gateway"} {
+		config.AppBasePath = basePath
+		app := fiber.New(restFiberConfig(nil))
+		serveStatics(app)
 
-	for path, want := range map[string]int{
-		"/statics/media/1752404751-a.mp4":   fiber.StatusOK,
-		"/statics/media/.download-123":      fiber.StatusNotFound,
-		"/statics/media/%2Edownload-123":    fiber.StatusNotFound,
-		"/statics/media%2F.download-123":    fiber.StatusNotFound,
-		"/statics/x/../media/.download-123": fiber.StatusNotFound,
-	} {
-		resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, path, nil))
-		assert.NoError(t, err)
-		assert.Equal(t, want, resp.StatusCode, path)
+		for path, want := range map[string]int{
+			"/statics/media/1752404751-a.mp4":       fiber.StatusOK,
+			"/statics/media/.download-123":          fiber.StatusNotFound,
+			"/statics/media/%2Edownload-123":        fiber.StatusNotFound,
+			"/statics/media%2F.download-123":        fiber.StatusNotFound,
+			"/statics/x/../media/.download-123":     fiber.StatusNotFound,
+			"/statics/media/DOWNLO~1":               fiber.StatusNotFound,
+			"/statics/../../../media/.download-123": fiber.StatusNotFound,
+		} {
+			resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, basePath+path, nil))
+			assert.NoError(t, err)
+			assert.Equal(t, want, resp.StatusCode, basePath+path)
+		}
 	}
 }
