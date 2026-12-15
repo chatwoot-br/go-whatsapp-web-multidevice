@@ -2,11 +2,17 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"strings"
 	"testing"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
@@ -423,6 +429,63 @@ func TestExtractMediaInfoIncludesDirectPath(t *testing.T) {
 				t.Fatalf("fileLength = %d, want %d", gotFileLength, fileLength)
 			}
 		})
+	}
+}
+
+// A document announced above the cap is refused before any download, so it is
+// never fetched just to be rejected, and nothing is left on disk (upstream #874).
+func TestExtractMediaRefusesAnnouncedOversizeBeforeDownload(t *testing.T) {
+	dir := t.TempDir()
+	doc := &waE2E.DocumentMessage{FileLength: proto.Uint64(2 << 30), DirectPath: proto.String("/v/doc")}
+
+	// A nil client would fail any download with ErrClientIsNil.
+	_, err := ExtractMedia(context.Background(), nil, dir, doc)
+	if err == nil || !strings.Contains(err.Error(), "exceeds the maximum limit") {
+		t.Fatalf("ExtractMedia error = %v, want the size limit error", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("storage dir has %d entries, want none", len(entries))
+	}
+}
+
+// A failed download must not leave its temp file behind (upstream #874).
+func TestExtractMediaRemovesTempFileOnDownloadFailure(t *testing.T) {
+	dir := t.TempDir()
+	doc := &waE2E.DocumentMessage{FileLength: proto.Uint64(10), DirectPath: proto.String("/v/doc")}
+
+	_, err := ExtractMedia(context.Background(), nil, dir, doc)
+	if !errors.Is(err, whatsmeow.ErrClientIsNil) {
+		t.Fatalf("ExtractMedia error = %v, want ErrClientIsNil", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("storage dir has %d entries, want none", len(entries))
+	}
+}
+
+// whatsmeow retries a download, on the same host or the next one, by copying
+// into the same file again. A partial first attempt must not stay in front of
+// the second attempt's bytes (upstream #874).
+func TestDownloadFileStartsEachAttemptEmpty(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	f := downloadFile{file}
+
+	// The same io.Copy shape as whatsmeow: a TeeReader source, so the copy
+	// goes through the destination's ReadFrom.
+	for _, attempt := range []string{"partial bytes from the first host", "second"} {
+		if _, err := io.Copy(f, io.TeeReader(strings.NewReader(attempt), io.Discard)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "second" {
+		t.Fatalf("file = %q, want only the last attempt %q", got, "second")
 	}
 }
 

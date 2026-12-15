@@ -129,6 +129,12 @@ func materializeSecretEditMessage(ctx context.Context, evt *events.Message, clie
 	return &cloned
 }
 
+// MessageWebhookTimeout bounds saving a message's media and delivering its
+// webhook together. Saving is limited by the disk: a 150 MB video can take more
+// than 30 seconds on a slow volume, and a save that uses up the limit loses the
+// whole message, since the webhook request then starts already expired.
+const MessageWebhookTimeout = 5 * time.Minute
+
 func handleWebhookForward(ctx context.Context, evt *events.Message, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) {
 	// Skip webhook for protocol messages that are internal sync messages
 	if protocolMessage := evt.Message.GetProtocolMessage(); protocolMessage != nil {
@@ -147,7 +153,7 @@ func handleWebhookForward(ctx context.Context, evt *events.Message, chatStorageR
 	if (len(config.WhatsappWebhook) > 0 || config.ChatwootEnabled) &&
 		!strings.Contains(evt.Info.SourceString(), "broadcast") {
 		go func(e *events.Message, repo domainChatStorage.IChatStorageRepository, c *whatsmeow.Client) {
-			webhookCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			webhookCtx, cancel := context.WithTimeout(context.Background(), MessageWebhookTimeout)
 			defer cancel()
 			if err := forwardMessageToWebhook(webhookCtx, c, e, repo); err != nil {
 				logrus.Error("Failed forward to webhook: ", err)
