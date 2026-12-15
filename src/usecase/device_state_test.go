@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -63,7 +64,7 @@ func TestDeviceStateFollowsConnection(t *testing.T) {
 	}
 	requireReportedState(t, devices, domainDevice.DeviceStateConnected)
 
-	// The server never answers the queries whatsmeow makes next, so no Connected event comes.
+	// whatsmeow announces a login only after a few more queries, which newPairedDevice keeps back.
 	link.acceptLogin(t)
 	firstLogin := receive(t, logins, "the client to see its login accepted")
 	requireReportedState(t, devices, domainDevice.DeviceStateLoggedIn)
@@ -182,20 +183,22 @@ func newPairedDevice(t *testing.T) (client *whatsmeow.Client, devices domainDevi
 	client = instance.GetClient()
 	t.Cleanup(client.Disconnect)
 	accepted := make(chan context.Context, 1)
-	client.Store.PreKeys = preKeysAfterLogin{client.Store.PreKeys, accepted}
+	client.Store.PreKeys = stopAfterLogin{client.Store.PreKeys, accepted}
 	return client, NewDeviceService(manager), accepted
 }
 
-// preKeysAfterLogin passes on the context of every login: counting the prekeys is the first
-// thing whatsmeow does after it records one, with the context of the connection it came on.
-type preKeysAfterLogin struct {
+// stopAfterLogin passes on the context of every accepted login, which is tied to the connection it
+// came on. After recording a login, whatsmeow starts a goroutine that counts the prekeys, makes
+// its queries and only then sends the Connected event, so ending it here keeps back the rest.
+type stopAfterLogin struct {
 	store.PreKeyStore
 	accepted chan<- context.Context
 }
 
-func (s preKeysAfterLogin) UploadedPreKeyCount(ctx context.Context) (int, error) {
+func (s stopAfterLogin) UploadedPreKeyCount(ctx context.Context) (int, error) {
 	s.accepted <- ctx
-	return s.PreKeyStore.UploadedPreKeyCount(ctx)
+	runtime.Goexit()
+	return 0, nil
 }
 
 func requireReportedState(t *testing.T, devices domainDevice.IDeviceUsecase, want domainDevice.DeviceState) {
