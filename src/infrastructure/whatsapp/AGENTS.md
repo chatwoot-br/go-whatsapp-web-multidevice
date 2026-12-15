@@ -12,7 +12,7 @@ presence pulse scheduling, webhook forwarding, and the event-side chatstorage wr
 | Task | Location | Notes |
 |------|----------|-------|
 | Device lifecycle | `device_manager.go`, `device_instance.go`, `client_lifecycle.go` | Create/load/purge/reconnect and persisted registry behavior. |
-| Device state | `device_instance.go` `State` | Reads `ConnectionState`, which the whatsmeow fork in `src/go.mod` adds. Do not use `IsConnected` (waits for a redial) or `IsLoggedIn` (stays true after a drop) for it. |
+| Device state | `device_instance.go` `State` | Reads `ConnectionState`, which the whatsmeow fork in `src/go.mod` adds. Its own tests run with `go test go.mau.fi/whatsmeow`. Do not use `IsConnected` (waits for a redial) or `IsLoggedIn` (stays true after a drop) for it. |
 | Event routing | `event_handler.go`, `event_*.go` | Add new event types to the central switch. |
 | Message webhooks | `event_message.go`, `webhook_forward.go` | Payload construction, media fields, signatures, event filters. |
 | Chatwoot forward retry | `webhook_forward.go` | Queue-backed retries for WhatsApp-to-Chatwoot forward failures. |
