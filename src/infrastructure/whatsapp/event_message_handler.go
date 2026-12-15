@@ -135,6 +135,16 @@ func materializeSecretEditMessage(ctx context.Context, evt *events.Message, clie
 // whole message, since the webhook request then starts already expired.
 const MessageWebhookTimeout = 5 * time.Minute
 
+// webhookTimeoutFor gives the longer limit only to messages whose media
+// buildMediaFields downloads.
+func webhookTimeoutFor(msg *waE2E.Message) time.Duration {
+	mediaType, _, _, _, _, _, _, _ := utils.ExtractMediaInfo(utils.UnwrapMessage(msg))
+	if config.WhatsappAutoDownloadMedia && mediaType != "" {
+		return MessageWebhookTimeout
+	}
+	return 30 * time.Second
+}
+
 func handleWebhookForward(ctx context.Context, evt *events.Message, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client) {
 	// Skip webhook for protocol messages that are internal sync messages
 	if protocolMessage := evt.Message.GetProtocolMessage(); protocolMessage != nil {
@@ -153,7 +163,7 @@ func handleWebhookForward(ctx context.Context, evt *events.Message, chatStorageR
 	if (len(config.WhatsappWebhook) > 0 || config.ChatwootEnabled) &&
 		!strings.Contains(evt.Info.SourceString(), "broadcast") {
 		go func(e *events.Message, repo domainChatStorage.IChatStorageRepository, c *whatsmeow.Client) {
-			webhookCtx, cancel := context.WithTimeout(context.Background(), MessageWebhookTimeout)
+			webhookCtx, cancel := context.WithTimeout(context.Background(), webhookTimeoutFor(e.Message))
 			defer cancel()
 			if err := forwardMessageToWebhook(webhookCtx, c, e, repo); err != nil {
 				logrus.Error("Failed forward to webhook: ", err)

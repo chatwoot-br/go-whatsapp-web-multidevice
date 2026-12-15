@@ -3,6 +3,7 @@ package cmd
 import (
 	"io"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
@@ -31,4 +32,28 @@ func TestRestFiberConfigDecodesEncodedChatJID(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	assert.Equal(t, "5521995539939@s.whatsapp.net", string(body),
 		"path param must be percent-decoded before reaching the handler")
+}
+
+// The statics route needs no sign-in, so it must not hand out media that is
+// still being saved and verified, however the request spells the path.
+func TestServeStaticsHidesMediaBeingSaved(t *testing.T) {
+	t.Chdir(t.TempDir())
+	assert.NoError(t, os.MkdirAll("statics/media", 0o755))
+	assert.NoError(t, os.WriteFile("statics/media/1752404751-a.mp4", []byte("saved"), 0o600))
+	assert.NoError(t, os.WriteFile("statics/media/.download-123", []byte("partial"), 0o600))
+
+	app := fiber.New(restFiberConfig(nil))
+	serveStatics(app)
+
+	for path, want := range map[string]int{
+		"/statics/media/1752404751-a.mp4":   fiber.StatusOK,
+		"/statics/media/.download-123":      fiber.StatusNotFound,
+		"/statics/media/%2Edownload-123":    fiber.StatusNotFound,
+		"/statics/media%2F.download-123":    fiber.StatusNotFound,
+		"/statics/x/../media/.download-123": fiber.StatusNotFound,
+	} {
+		resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, path, nil))
+		assert.NoError(t, err)
+		assert.Equal(t, want, resp.StatusCode, path)
+	}
 }

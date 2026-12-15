@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **media: received files are decrypted straight to disk instead of in memory** (port of upstream `3b8ef48`, #874). `ExtractMedia` held each whole file in RAM, so a burst of large videos could exceed a 512 MiB container limit and get the process killed. It now writes a temp file in the destination folder and renames it into place; a failed download leaves nothing behind. Upstream's audio sniffing is not in this fork, so that part of the commit was left out.
-- **media: files announced above the 500 MB cap are refused before downloading.** The caption is still forwarded. The real size is checked again after the download.
-- **webhook: received messages get 5 minutes to save their media and deliver the webhook, up from 30 seconds** (the limit upstream uses since v10.0.0). Saving to disk depends on volume speed, and a save that used up the 30 seconds lost the whole message. An unreachable webhook now goes through all its retries instead of stopping at 30 seconds.
+- **media: files announced above the 500 MB cap are refused before downloading.** The caption is still forwarded. Media that announces no size, or a false one, stops at the cap while it downloads.
+- **statics: hidden files are no longer served.** Media being saved has a hidden name under `statics/`, so a partial file cannot be fetched from the public route.
+- **webhook: messages with media to download get 5 minutes to save it and deliver the webhook, up from 30 seconds** (the limit upstream uses since v10.0.0). Saving to disk depends on volume speed, and a save that used up the 30 seconds lost the whole message. Other messages keep the 30 seconds.
 
 ### Known limits
-- The Chatwoot history import (`infrastructure/chatwoot/sync.go`, `downloadMedia`) still downloads whole files into memory. That module is dormant in this fork.
+- The Chatwoot history import (`infrastructure/chatwoot/sync.go`, `downloadMedia`) still downloads whole files into memory. The integration is off by default (`CHATWOOT_ENABLED=false`); deployments that enable it keep that memory cost.
 - PDF thumbnails for sent documents run `pdftoppm` as a separate process with its own memory use, which this release does not change.
 
 ## [v8.9.0+5] - 2026-12-15

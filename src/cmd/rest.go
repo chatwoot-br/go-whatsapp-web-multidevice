@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -55,6 +56,18 @@ func restFiberConfig(engine fiber.Views) fiber.Config {
 	}
 }
 
+// serveStatics publishes ./statics without authentication. Received media is
+// written there under a hidden name until it is verified, so hidden files are
+// not served. The check reads the same normalized path the file server opens.
+func serveStatics(app *fiber.App) {
+	app.Static(config.AppBasePath+"/statics", "./statics", fiber.Static{
+		CacheDuration: 10 * time.Second,
+		Next: func(c *fiber.Ctx) bool {
+			return bytes.Contains(c.Context().Path(), []byte("/."))
+		},
+	})
+}
+
 func restServer(_ *cobra.Command, _ []string) {
 	engine := html.NewFileSystem(http.FS(EmbedIndex), ".html")
 	engine.AddFunc("isEnableBasicAuth", func(token any) bool {
@@ -70,7 +83,7 @@ func restServer(_ *cobra.Command, _ []string) {
 
 	app := fiber.New(fiberConfig)
 
-	app.Static(config.AppBasePath+"/statics", "./statics")
+	serveStatics(app)
 	app.Use(config.AppBasePath+"/components", filesystem.New(filesystem.Config{
 		Root:       http.FS(EmbedViews),
 		PathPrefix: "views/components",
