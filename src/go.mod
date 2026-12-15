@@ -80,4 +80,4 @@ require (
 
 // Adds Client.ConnectionState, one commit on top of the version required above. Only that version is
 // replaced, so an upgrade does not build until the commit is rebased and both versions here are updated.
-replace go.mau.fi/whatsmeow v0.0.0-20261007111105-c386243a72ba => github.com/chatwoot-br/whatsmeow v0.0.0-20261215180028-e6f1a3b18847
+replace go.mau.fi/whatsmeow v0.0.0-20261007111105-c386243a72ba => github.com/chatwoot-br/whatsmeow v0.0.0-20261215180352-54a8b3881c76
