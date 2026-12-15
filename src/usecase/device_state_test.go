@@ -267,7 +267,8 @@ func newWhatsAppLink(t *testing.T) *whatsAppLink {
 	return link
 }
 
-// useProxy sends the gateway through an HTTP proxy that only reaches the local server.
+// useProxy sends the gateway through an HTTP proxy that only reaches the local server, and
+// makes every dial around that proxy fail.
 func useProxy(t *testing.T, link *whatsAppLink) {
 	t.Helper()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -303,6 +304,13 @@ func useProxy(t *testing.T, link *whatsAppLink) {
 }
 
 func (l *whatsAppLink) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	switch {
+	case l.proxy == "":
+		address = l.server
+	case address != l.proxy:
+		return nil, fmt.Errorf("dial to %s went around the proxy", address)
+	}
+
 	l.mu.Lock()
 	gate := l.gate
 	l.mu.Unlock()
@@ -318,9 +326,6 @@ func (l *whatsAppLink) dial(ctx context.Context, network, address string) (net.C
 		}
 	}
 
-	if address != l.proxy {
-		address = l.server
-	}
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
