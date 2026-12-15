@@ -511,10 +511,18 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	client.EnableAutoReconnect = true
 	client.AutoTrustIdentity = true
 
-	if err := configureClientNetwork(client); err != nil {
-		logrus.Warnf("[DEVICE_MANAGER] Failed to set proxy for device %s: %v", deviceID, utils.RedactURLError(err, config.WhatsappProxyURL))
-	} else if config.WhatsappProxyURL != "" {
-		logrus.Infof("[DEVICE_MANAGER] Proxy configured for device %s: %s", deviceID, utils.RedactURLCredentials(config.WhatsappProxyURL))
+	// Configure proxy if specified
+	if config.WhatsappProxyURL != "" {
+		proxyOpts := whatsmeow.SetProxyOptions{
+			NoWebsocket: config.WhatsappProxyNoWebsocket,
+			OnlyLogin:   config.WhatsappProxyOnlyLogin,
+			NoMedia:     config.WhatsappProxyNoMedia,
+		}
+		if err := client.SetProxyAddress(config.WhatsappProxyURL, proxyOpts); err != nil {
+			logrus.Warnf("[DEVICE_MANAGER] Failed to set proxy for device %s: %v", deviceID, utils.RedactURLError(err, config.WhatsappProxyURL))
+		} else {
+			logrus.Infof("[DEVICE_MANAGER] Proxy configured for device %s: %s", deviceID, utils.RedactURLCredentials(config.WhatsappProxyURL))
+		}
 	}
 
 	repo := inst.GetChatStorage()

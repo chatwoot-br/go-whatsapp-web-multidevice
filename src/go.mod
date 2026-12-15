@@ -77,3 +77,7 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
+
+// Adds Client.ConnectionState, one commit on top of the version required above. Only that version is
+// replaced, so an upgrade does not build until the commit is rebased and both versions here are updated.
+replace go.mau.fi/whatsmeow v0.0.0-20261007111105-c386243a72ba => github.com/chatwoot-br/whatsmeow v0.0.0-20261215170952-a2659e875627

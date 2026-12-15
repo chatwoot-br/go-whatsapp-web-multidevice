@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `is_logged_in` in `GET /devices/:id/status` is unchanged: it stays true after a drop, so read it together with `is_connected`.
 
+### Changed
+- **deps: whatsmeow now comes from `chatwoot-br/whatsmeow`**, the same upstream version plus one commit that adds `Client.ConnectionState`: the state of the current socket, read without the lock that a redial holds. Upgrading whatsmeow means rebasing that commit and updating `replace` in `src/go.mod`; the build fails until both are done.
+
 ## [v8.9.0+2] - 2026-10-11
 
 ### Changed

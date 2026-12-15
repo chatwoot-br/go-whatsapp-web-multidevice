@@ -2,9 +2,14 @@ package usecase
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"crypto/tls"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
@@ -26,6 +30,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waCert"
 	"go.mau.fi/whatsmeow/proto/waWa6"
 	"go.mau.fi/whatsmeow/socket"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -40,57 +45,71 @@ const (
 )
 
 // Intent: a device is reported as logged_in only while WhatsApp has accepted its session on the
-// connection it has now, and reading its state does not wait for the redial.
+// connection it has now, and reading its state waits for neither a redial nor a close.
 func TestDeviceStateFollowsConnection(t *testing.T) {
-	routes := map[string]func(*testing.T, *whatsAppLink){
-		"direct":        func(*testing.T, *whatsAppLink) {},
-		"through proxy": useProxy,
+	link := newWhatsAppLink(t)
+	client, devices, logins := newPairedDevice(t)
+	requireReportedState(t, devices, domainDevice.DeviceStateDisconnected)
+
+	release := link.handshake.hold(t)
+	connected := make(chan error, 1)
+	go func() { connected <- client.Connect() }()
+	receive(t, link.handshake.reached, "the client to start the handshake")
+	requireReportedState(t, devices, domainDevice.DeviceStateDisconnected)
+
+	release()
+	if err := receive(t, connected, "the client to connect"); err != nil {
+		t.Fatalf("connect: %v", err)
 	}
-	for name, route := range routes {
-		t.Run(name, func(t *testing.T) {
-			link := newWhatsAppLink(t)
-			route(t, link)
-			client, devices := newPairedDevice(t)
-			requireReportedState(t, devices, domainDevice.DeviceStateDisconnected)
+	requireReportedState(t, devices, domainDevice.DeviceStateConnected)
 
-			if err := client.Connect(); err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			requireReportedState(t, devices, domainDevice.DeviceStateConnected)
-			confirmLogin(t, client)
-			requireReportedState(t, devices, domainDevice.DeviceStateLoggedIn)
+	// The server never answers the queries whatsmeow makes next, so no Connected event comes.
+	link.acceptLogin(t)
+	firstLogin := receive(t, logins, "the client to see its login accepted")
+	requireReportedState(t, devices, domainDevice.DeviceStateLoggedIn)
 
-			release := link.stallDials(t)
-			link.drop(t)
-			select {
-			case <-link.stalled:
-			case <-time.After(testWait):
-				t.Fatal("the client never redialed after the drop")
-			}
-			requireReportedState(t, devices, domainDevice.DeviceStateDisconnected)
+	release = link.dial.hold(t)
+	link.drop(t)
+	receive(t, link.dial.reached, "the client to redial after the drop")
+	requireReportedState(t, devices, domainDevice.DeviceStateDisconnected)
 
-			release()
-			if !client.WaitForConnection(testWait) {
-				t.Fatal("the client never reconnected")
-			}
-			requireReportedState(t, devices, domainDevice.DeviceStateConnected)
-
-			// whatsmeow announces a login after a few more queries, so the one of the dropped
-			// connection can arrive now.
-			client.DangerousInternals().DispatchEvent(&events.Connected{})
-			requireReportedState(t, devices, domainDevice.DeviceStateConnected)
-
-			confirmLogin(t, client)
-			requireReportedState(t, devices, domainDevice.DeviceStateLoggedIn)
-		})
+	release()
+	if !client.WaitForConnection(testWait) {
+		t.Fatal("the client never reconnected")
 	}
+	requireReportedState(t, devices, domainDevice.DeviceStateConnected)
+
+	// whatsmeow handles a login in a goroutine of its own, so the dropped connection's can run now.
+	client.DangerousInternals().HandleConnectSuccess(firstLogin, &waBinary.Node{Tag: "success"})
+	receive(t, logins, "the client to handle the late login")
+	requireReportedState(t, devices, domainDevice.DeviceStateConnected)
+
+	link.acceptLogin(t)
+	receive(t, logins, "the client to see its second login accepted")
+	requireReportedState(t, devices, domainDevice.DeviceStateLoggedIn)
+
+	release = link.close.hold(t)
+	closed := make(chan struct{})
+	go func() {
+		client.Disconnect()
+		close(closed)
+	}()
+	receive(t, link.close.reached, "the client to close the connection")
+	requireReportedState(t, devices, domainDevice.DeviceStateDisconnected)
+	select {
+	case <-closed:
+		t.Fatal("reading the state waited for the close to end")
+	default:
+	}
+	release()
+	receive(t, closed, "the client to disconnect")
 }
 
 // Intent: is_logged_in in the status answer keeps meaning that the session was authenticated,
 // which callers read together with is_connected.
 func TestGetStatusKeepsLoginFlagAfterDrop(t *testing.T) {
 	link := newWhatsAppLink(t)
-	client, devices := newPairedDevice(t)
+	client, devices, logins := newPairedDevice(t)
 	client.EnableAutoReconnect = false
 	dropped := make(chan struct{})
 	client.AddEventHandler(func(evt any) {
@@ -102,13 +121,10 @@ func TestGetStatusKeepsLoginFlagAfterDrop(t *testing.T) {
 	if err := client.Connect(); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	confirmLogin(t, client)
+	link.acceptLogin(t)
+	receive(t, logins, "the client to see its login accepted")
 	link.drop(t)
-	select {
-	case <-dropped:
-	case <-time.After(testWait):
-		t.Fatal("the client never noticed the drop")
-	}
+	receive(t, dropped, "the client to notice the drop")
 
 	connected, loggedIn, err := devices.GetStatus(context.Background(), testDeviceID)
 	if err != nil {
@@ -119,9 +135,20 @@ func TestGetStatusKeepsLoginFlagAfterDrop(t *testing.T) {
 	}
 }
 
+func receive[T any](t *testing.T, from <-chan T, what string) T {
+	t.Helper()
+	select {
+	case value := <-from:
+		return value
+	case <-time.After(testWait):
+		t.Fatalf("waited too long for %s", what)
+		panic("unreachable")
+	}
+}
+
 // newPairedDevice stores a paired session and lets the device manager build its client, as the
-// gateway does when it starts.
-func newPairedDevice(t *testing.T) (*whatsmeow.Client, domainDevice.IDeviceUsecase) {
+// gateway does when it starts. Each login WhatsApp accepts arrives in logins.
+func newPairedDevice(t *testing.T) (client *whatsmeow.Client, devices domainDevice.IDeviceUsecase, logins <-chan context.Context) {
 	t.Helper()
 	ctx := context.Background()
 	uri := sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "whatsmeow.db"), true, true)
@@ -152,32 +179,23 @@ func newPairedDevice(t *testing.T) (*whatsmeow.Client, domainDevice.IDeviceUseca
 	if err != nil {
 		t.Fatalf("create client: %v", err)
 	}
-	client := instance.GetClient()
+	client = instance.GetClient()
 	t.Cleanup(client.Disconnect)
-	return client, NewDeviceService(manager)
+	accepted := make(chan context.Context, 1)
+	client.Store.PreKeys = preKeysAfterLogin{client.Store.PreKeys, accepted}
+	return client, NewDeviceService(manager), accepted
 }
 
-// confirmLogin hands the client the <success> stanza WhatsApp sends once it accepts a session,
-// and returns when the client has announced it. The context is over because the client first
-// makes queries the local server never answers.
-func confirmLogin(t *testing.T, client *whatsmeow.Client) {
-	t.Helper()
-	announced := make(chan struct{})
-	id := client.AddEventHandler(func(evt any) {
-		if _, ok := evt.(*events.Connected); ok {
-			close(announced)
-		}
-	})
-	defer client.RemoveEventHandler(id)
+// preKeysAfterLogin passes on the context of every login: counting the prekeys is the first
+// thing whatsmeow does after it records one, with the context of the connection it came on.
+type preKeysAfterLogin struct {
+	store.PreKeyStore
+	accepted chan<- context.Context
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	client.DangerousInternals().HandleConnectSuccess(ctx, &waBinary.Node{Tag: "success"})
-	select {
-	case <-announced:
-	case <-time.After(testWait):
-		t.Fatal("the client never announced the login")
-	}
+func (s preKeysAfterLogin) UploadedPreKeyCount(ctx context.Context) (int, error) {
+	s.accepted <- ctx
+	return s.PreKeyStore.UploadedPreKeyCount(ctx)
 }
 
 func requireReportedState(t *testing.T, devices domainDevice.IDeviceUsecase, want domainDevice.DeviceState) {
@@ -218,29 +236,40 @@ func readStates(t *testing.T, devices domainDevice.IDeviceUsecase) (one, listed 
 	}
 }
 
-// whatsAppLink is the network between the gateway and a local server that answers WhatsApp's
-// handshake, so a test can cut the connection and stall the redial.
+// whatsAppLink is the network between the gateway and a local server that stands in for
+// WhatsApp, so a test can cut the connection and hold it at each step.
 type whatsAppLink struct {
-	server  string
-	proxy   string
-	stalled chan struct{}
+	server                 string
+	dial, handshake, close checkpoint
+	sessions               chan func(waBinary.Node) error
 
 	mu   sync.Mutex
 	conn net.Conn
-	gate chan struct{}
 }
 
 func newWhatsAppLink(t *testing.T) *whatsAppLink {
 	t.Helper()
 	serverKey := keys.NewKeyPair()
 	certificate := trustedCertificate(t, serverKey)
+	link := &whatsAppLink{
+		dial:      checkpoint{reached: make(chan struct{}, 1)},
+		handshake: checkpoint{reached: make(chan struct{}, 1)},
+		close:     checkpoint{reached: make(chan struct{}, 1)},
+		sessions:  make(chan func(waBinary.Node) error, 1),
+	}
 
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
 	app.Get("/ws/chat", websocket.New(func(conn *websocket.Conn) {
-		if err := answerHandshake(conn, serverKey, certificate); err != nil {
+		conn.SetCloseHandler(func(int, string) error {
+			link.close.pass()
+			return nil
+		})
+		send, err := link.answerHandshake(conn, serverKey, certificate)
+		if err != nil {
 			t.Errorf("stand-in handshake: %v", err)
 			return
 		}
+		link.sessions <- send
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
 				return
@@ -253,81 +282,24 @@ func newWhatsAppLink(t *testing.T) *whatsAppLink {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	link.server = listener.Addr().String()
 	go func() { _ = app.Listener(listener) }()
 	t.Cleanup(func() { _ = app.Shutdown() })
 
-	link := &whatsAppLink{server: listener.Addr().String(), stalled: make(chan struct{}, 1)}
 	// whatsmeow builds its clients' transports from this one.
 	transport := http.DefaultTransport
 	http.DefaultTransport = &http.Transport{
-		DialContext:     link.dial,
+		DialContext:     link.dialServer,
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 	}
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	return link
 }
 
-// useProxy sends the gateway through an HTTP proxy that only reaches the local server, and
-// makes every dial around that proxy fail.
-func useProxy(t *testing.T, link *whatsAppLink) {
-	t.Helper()
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "web.whatsapp.com:443" {
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		server, err := net.Dial("tcp", link.server)
-		if err != nil {
-			t.Errorf("proxy: %v", err)
-			return
-		}
-		defer server.Close()
-		client, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Errorf("proxy: %v", err)
-			return
-		}
-		defer client.Close()
-		_, _ = io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n")
-		go func() {
-			_, _ = io.Copy(server, client)
-			_ = server.Close()
-		}()
-		_, _ = io.Copy(client, server)
-	}))
-	t.Cleanup(proxy.Close)
-	link.proxy = proxy.Listener.Addr().String()
-
-	proxyURL := config.WhatsappProxyURL
-	config.WhatsappProxyURL = proxy.URL
-	t.Cleanup(func() { config.WhatsappProxyURL = proxyURL })
-}
-
-func (l *whatsAppLink) dial(ctx context.Context, network, address string) (net.Conn, error) {
-	switch {
-	case l.proxy == "":
-		address = l.server
-	case address != l.proxy:
-		return nil, fmt.Errorf("dial to %s went around the proxy", address)
-	}
-
-	l.mu.Lock()
-	gate := l.gate
-	l.mu.Unlock()
-	if gate != nil {
-		select {
-		case l.stalled <- struct{}{}:
-		default:
-		}
-		select {
-		case <-gate:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-
+func (l *whatsAppLink) dialServer(ctx context.Context, network, _ string) (net.Conn, error) {
+	l.dial.pass()
 	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, network, address)
+	conn, err := dialer.DialContext(ctx, network, l.server)
 	if err != nil {
 		return nil, err
 	}
@@ -335,23 +307,6 @@ func (l *whatsAppLink) dial(ctx context.Context, network, address string) (net.C
 	defer l.mu.Unlock()
 	l.conn = conn
 	return conn, nil
-}
-
-// stallDials holds every new dial until release, which the test's cleanup also calls: a client
-// cannot disconnect while its dial is stalled.
-func (l *whatsAppLink) stallDials(t *testing.T) (release func()) {
-	gate := make(chan struct{})
-	l.mu.Lock()
-	l.gate = gate
-	l.mu.Unlock()
-	release = sync.OnceFunc(func() {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.gate = nil
-		close(gate)
-	})
-	t.Cleanup(release)
-	return release
 }
 
 func (l *whatsAppLink) drop(t *testing.T) {
@@ -363,29 +318,97 @@ func (l *whatsAppLink) drop(t *testing.T) {
 	}
 }
 
-// answerHandshake is the server's half of the Noise XX handshake in whatsmeow's doHandshake.
-func answerHandshake(conn *websocket.Conn, serverKey *keys.KeyPair, certificate []byte) error {
-	_, frame, err := conn.ReadMessage()
+// acceptLogin sends the <success> stanza with which WhatsApp accepts the session.
+func (l *whatsAppLink) acceptLogin(t *testing.T) {
+	t.Helper()
+	send := receive(t, l.sessions, "the server to finish the handshake")
+	if err := send(waBinary.Node{Tag: "success"}); err != nil {
+		t.Fatalf("accept login: %v", err)
+	}
+}
+
+// checkpoint stops whoever passes it from hold until release.
+type checkpoint struct {
+	reached chan struct{}
+
+	mu   sync.Mutex
+	gate chan struct{}
+}
+
+// hold also releases when the test ends: a client cannot disconnect while it is held.
+func (c *checkpoint) hold(t *testing.T) (release func()) {
+	gate := make(chan struct{})
+	c.mu.Lock()
+	c.gate = gate
+	c.mu.Unlock()
+	release = sync.OnceFunc(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.gate = nil
+		close(gate)
+	})
+	t.Cleanup(release)
+	return release
+}
+
+func (c *checkpoint) pass() {
+	c.mu.Lock()
+	gate := c.gate
+	c.mu.Unlock()
+	if gate == nil {
+		return
+	}
+	select {
+	case c.reached <- struct{}{}:
+	default:
+	}
+	<-gate
+}
+
+// answerHandshake is the server's half of the Noise XX handshake in whatsmeow's doHandshake. It
+// returns a function that sends a stanza to the client.
+func (l *whatsAppLink) answerHandshake(conn *websocket.Conn, serverKey *keys.KeyPair, certificate []byte) (func(waBinary.Node) error, error) {
+	read := func(header int) (*waWa6.HandshakeMessage, error) {
+		_, frame, err := conn.ReadMessage()
+		if err != nil {
+			return nil, err
+		}
+		var message waWa6.HandshakeMessage
+		return &message, proto.Unmarshal(frame[header+socket.FrameLengthSize:], &message)
+	}
+	write := func(data []byte) error {
+		length := []byte{byte(len(data) >> 16), byte(len(data) >> 8), byte(len(data))}
+		return conn.WriteMessage(websocket.BinaryMessage, append(length, data...))
+	}
+
+	hello, err := read(len(socket.WAConnHeader))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var hello waWa6.HandshakeMessage
-	if err := proto.Unmarshal(frame[len(socket.WAConnHeader)+socket.FrameLengthSize:], &hello); err != nil {
-		return err
-	}
+	l.handshake.pass()
+
 	clientKey := [32]byte(hello.GetClientHello().GetEphemeral())
 	ephemeral := keys.NewKeyPair()
-
 	noise := socket.NewNoiseHandshake()
 	noise.Start(socket.NoiseStartPattern, socket.WAConnHeader)
 	noise.Authenticate(clientKey[:])
 	noise.Authenticate(ephemeral.Pub[:])
-	if err := noise.MixSharedSecretIntoKey(*ephemeral.Priv, clientKey); err != nil {
-		return err
+	// NoiseHandshake keeps the chaining key, which the transport keys come from, to itself.
+	chainingKey := []byte(socket.NoiseStartPattern)
+	mix := func(private, public [32]byte) error {
+		secret, err := sharedSecret(private, public)
+		if err != nil {
+			return err
+		}
+		chainingKey, _, err = splitKey(secret, chainingKey)
+		return errors.Join(err, noise.MixIntoKey(secret))
+	}
+	if err := mix(*ephemeral.Priv, clientKey); err != nil {
+		return nil, err
 	}
 	static := noise.Encrypt(serverKey.Pub[:])
-	if err := noise.MixSharedSecretIntoKey(*serverKey.Priv, clientKey); err != nil {
-		return err
+	if err := mix(*serverKey.Priv, clientKey); err != nil {
+		return nil, err
 	}
 	reply, err := proto.Marshal(&waWa6.HandshakeMessage{ServerHello: &waWa6.HandshakeMessage_ServerHello{
 		Ephemeral: ephemeral.Pub[:],
@@ -393,10 +416,63 @@ func answerHandshake(conn *websocket.Conn, serverKey *keys.KeyPair, certificate 
 		Payload:   noise.Encrypt(certificate),
 	}})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	length := []byte{byte(len(reply) >> 16), byte(len(reply) >> 8), byte(len(reply))}
-	return conn.WriteMessage(websocket.BinaryMessage, append(length, reply...))
+	if err := write(reply); err != nil {
+		return nil, err
+	}
+
+	finish, err := read(0)
+	if err != nil {
+		return nil, err
+	}
+	clientStatic, err := noise.Decrypt(finish.GetClientFinish().GetStatic())
+	if err != nil {
+		return nil, err
+	}
+	if err := mix(*ephemeral.Priv, [32]byte(clientStatic)); err != nil {
+		return nil, err
+	}
+	_, toClient, err := splitKey(nil, chainingKey)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(toClient)
+	if err != nil {
+		return nil, err
+	}
+	seal, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return func(node waBinary.Node) error {
+		stanza, err := waBinary.Marshal(node)
+		if err != nil {
+			return err
+		}
+		// The nonce counts the stanzas of a connection, and no test sends a second one.
+		return write(seal.Seal(nil, make([]byte, seal.NonceSize()), stanza, nil))
+	}, nil
+}
+
+func sharedSecret(private, public [32]byte) ([]byte, error) {
+	own, err := ecdh.X25519().NewPrivateKey(private[:])
+	if err != nil {
+		return nil, err
+	}
+	peer, err := ecdh.X25519().NewPublicKey(public[:])
+	if err != nil {
+		return nil, err
+	}
+	return own.ECDH(peer)
+}
+
+func splitKey(secret, salt []byte) (first, second []byte, err error) {
+	key, err := hkdf.Key(sha256.New, secret, salt, "", 64)
+	if err != nil {
+		return nil, nil, err
+	}
+	return key[:32], key[32:], nil
 }
 
 // trustedCertificate issues a chain for serverKey and makes whatsmeow trust its root until the

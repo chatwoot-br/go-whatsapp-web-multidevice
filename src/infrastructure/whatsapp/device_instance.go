@@ -65,9 +65,17 @@ func (d *DeviceInstance) GetChatStorage() domainChatStorage.IChatStorageReposito
 	return d.chatStorageRepo
 }
 
-// State reads the device's live connection. It never waits for a redial.
+// State reads the connection the device has now. It uses ConnectionState because IsConnected
+// waits for a redial in progress and IsLoggedIn stays true after the connection drops.
 func (d *DeviceInstance) State() domainDevice.DeviceState {
-	return clientState(d.GetClient())
+	switch connected, loggedIn := d.GetClient().ConnectionState(); {
+	case loggedIn:
+		return domainDevice.DeviceStateLoggedIn
+	case connected:
+		return domainDevice.DeviceStateConnected
+	default:
+		return domainDevice.DeviceStateDisconnected
+	}
 }
 
 func (d *DeviceInstance) DisplayName() string {
