@@ -41,6 +41,8 @@ func TestRestFiberConfigDecodesEncodedChatJID(t *testing.T) {
 // staticsWithMediaBeingSaved puts one saved file and one still being saved
 // under ./statics. It avoids t.TempDir: the file server keeps served files open
 // for a while, and Windows cannot delete an open file, which would fail the test.
+// On Windows the folder can therefore stay behind in the temp directory; Fiber's
+// static route offers no way to close those files sooner.
 func staticsWithMediaBeingSaved(t *testing.T) {
 	dir, err := os.MkdirTemp("", "statics")
 	require.NoError(t, err)
