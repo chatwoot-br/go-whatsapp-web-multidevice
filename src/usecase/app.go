@@ -40,7 +40,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 	}
 
 	if client.IsLoggedIn() {
-		instance.UpdateStateFromClient()
+		instance.RefreshIdentity()
 		return response, pkgError.ErrAlreadyLoggedIn
 	}
 
@@ -61,7 +61,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		logrus.Errorf("[LOGIN][%s] GetQRChannel failed: %v", deviceID, err)
 		if errors.Is(err, whatsmeow.ErrQRStoreContainsID) {
 			_ = client.Connect()
-			instance.UpdateStateFromClient()
+			instance.RefreshIdentity()
 			if client.IsLoggedIn() {
 				return response, pkgError.ErrAlreadyLoggedIn
 			}
@@ -106,7 +106,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		return response, pkgError.ErrReconnect
 	}
 
-	instance.UpdateStateFromClient()
+	instance.RefreshIdentity()
 
 	// Wait for QR image with timeout to prevent hanging
 	select {
@@ -136,7 +136,7 @@ func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, p
 	}
 
 	if client.IsLoggedIn() {
-		instance.UpdateStateFromClient()
+		instance.RefreshIdentity()
 		return loginCode, pkgError.ErrAlreadyLoggedIn
 	}
 
@@ -154,7 +154,7 @@ func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, p
 		return loginCode, err
 	}
 
-	instance.UpdateStateFromClient()
+	instance.RefreshIdentity()
 	logrus.Infof("Successfully paired phone with code: %s", loginCode)
 	return loginCode, nil
 }
@@ -201,7 +201,7 @@ func (service *serviceApp) Reconnect(_ context.Context, deviceID string) (err er
 
 	client.Disconnect()
 	err = client.Connect()
-	instance.UpdateStateFromClient()
+	instance.RefreshIdentity()
 	if err != nil {
 		logrus.Errorf("[RECONNECT][%s] Reconnect failed: %v", deviceID, err)
 	}
@@ -218,7 +218,7 @@ func (service *serviceApp) Status(_ context.Context, deviceID string) (bool, boo
 		return false, false, fmt.Errorf("device %s not found", deviceID)
 	}
 
-	instance.UpdateStateFromClient()
+	instance.RefreshIdentity()
 	client := instance.GetClient()
 	if client == nil {
 		return false, false, nil
@@ -248,7 +248,7 @@ func (service *serviceApp) FetchDevices(_ context.Context) (response []domainApp
 	}
 
 	for _, inst := range service.deviceManager.ListDevices() {
-		inst.UpdateStateFromClient()
+		inst.RefreshIdentity()
 		name := inst.DisplayName()
 		if name == "" {
 			name = inst.PhoneNumber()

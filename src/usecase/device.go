@@ -26,7 +26,7 @@ func (s *serviceDevice) ListDevices(_ context.Context) ([]domainDevice.Device, e
 
 	var result []domainDevice.Device
 	for _, inst := range s.manager.ListDevices() {
-		inst.UpdateStateFromClient()
+		inst.RefreshIdentity()
 		result = append(result, convertInstance(inst))
 	}
 	return result, nil
@@ -85,7 +85,7 @@ func (s *serviceDevice) LogoutDevice(ctx context.Context, deviceID string) error
 	var devices []domainDevice.Device
 	if s.manager != nil {
 		for _, inst := range s.manager.ListDevices() {
-			inst.UpdateStateFromClient()
+			inst.RefreshIdentity()
 			devices = append(devices, convertInstance(inst))
 		}
 	}
@@ -127,7 +127,7 @@ func (s *serviceDevice) GetStatus(_ context.Context, deviceID string) (bool, boo
 		return false, false, fmt.Errorf("device manager not initialized")
 	}
 	if inst, ok := s.manager.GetDevice(deviceID); ok {
-		inst.UpdateStateFromClient()
+		inst.RefreshIdentity()
 		client := inst.GetClient()
 		if client == nil {
 			return false, false, nil
@@ -137,9 +137,6 @@ func (s *serviceDevice) GetStatus(_ context.Context, deviceID string) (bool, boo
 			return false, false, nil
 		}
 
-		// Update state snapshot based on live client flags
-		state := deriveState(inst)
-		_ = state
 		return client.IsConnected(), client.IsLoggedIn(), nil
 	}
 	return false, false, fmt.Errorf("device %s not found", deviceID)
@@ -150,36 +147,13 @@ func convertInstance(inst *whatsapp.DeviceInstance) domainDevice.Device {
 		return domainDevice.Device{}
 	}
 
-	state := deriveState(inst)
-
 	return domainDevice.Device{
 		ID:          inst.ID(),
 		PhoneNumber: inst.PhoneNumber(),
 		DisplayName: inst.DisplayName(),
-		State:       state,
+		State:       inst.State(),
 		JID:         inst.JID(),
 		ProxyIP:     inst.FetchProxyIP(),
 		CreatedAt:   inst.CreatedAt(),
 	}
-}
-
-func deriveState(inst *whatsapp.DeviceInstance) domainDevice.DeviceState {
-	if inst == nil {
-		return domainDevice.DeviceStateDisconnected
-	}
-
-	client := inst.GetClient()
-	state := inst.State()
-	if client != nil {
-		if client.IsLoggedIn() {
-			state = domainDevice.DeviceStateLoggedIn
-		} else if client.IsConnected() {
-			state = domainDevice.DeviceStateConnected
-		} else {
-			state = domainDevice.DeviceStateDisconnected
-		}
-		inst.SetState(state)
-	}
-
-	return state
 }

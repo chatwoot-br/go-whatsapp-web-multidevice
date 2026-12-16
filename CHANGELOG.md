@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v8.9.0+5] - 2026-12-15
+
+### Fixed
+- **devices: a device whose WhatsApp connection dropped no longer reports `logged_in`.** `state` in `GET /devices`, `GET /devices/:id` and the `DEVICE_REMOVED` event came from whatsmeow's login flag, which stays true after a drop, so Chatwoot's inbox page showed an offline device as connected. It is now `disconnected` while there is no connection, `connected` until WhatsApp accepts the session on the new one, and only then `logged_in`. Reading it does not wait for a redial.
+
+`is_logged_in` in `GET /devices/:id/status` is unchanged: it stays true after a drop, so read it together with `is_connected`.
+
+### Changed
+- **deps: whatsmeow now comes from `chatwoot-br/whatsmeow`**, the same upstream version plus one commit that adds `Client.ConnectionState`: the state of the current socket, read without the lock that a redial holds. Upgrading whatsmeow means rebasing that commit and updating `replace` in `src/go.mod`; the build fails until both are done.
+
 ## [v8.9.0+2] - 2026-10-11
 
 ### Changed

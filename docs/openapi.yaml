@@ -3824,6 +3824,9 @@ components:
         state:
           type: string
           enum: [disconnected, connected, logged_in]
+          description: >-
+            `logged_in` means the device is connected to WhatsApp and authenticated. A paired
+            device whose connection dropped is `disconnected` until it reconnects.
           example: 'logged_in'
         jid:
           type: string
