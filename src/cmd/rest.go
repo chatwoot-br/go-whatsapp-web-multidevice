@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/signal"
@@ -77,14 +79,25 @@ func serveStatics(app *fiber.App) {
 // isVisibleStatic looks at the file's name on disk because Windows opens the
 // same file under other spellings, such as DOWNLO~1 for .download-123;
 // EvalSymlinks returns the real name there. IsLocal refuses the colon of NTFS
-// stream names.
+// stream names. For a folder the file server opens its index.html, so that
+// file is the one checked.
 func isVisibleStatic(urlPath string) bool {
 	name := filepath.Join(".", filepath.FromSlash(urlPath))
 	if !filepath.IsLocal(name) {
 		return false
 	}
 	realPath, err := filepath.EvalSymlinks(filepath.Join("statics", name))
-	return err == nil && !strings.HasPrefix(filepath.Base(realPath), ".")
+	if err != nil || strings.HasPrefix(filepath.Base(realPath), ".") {
+		return false
+	}
+	if info, err := os.Stat(realPath); err != nil || !info.IsDir() {
+		return err == nil
+	}
+	realIndex, err := filepath.EvalSymlinks(filepath.Join(realPath, "index.html"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return err == nil && !strings.HasPrefix(filepath.Base(realIndex), ".")
 }
 
 func restServer(_ *cobra.Command, _ []string) {

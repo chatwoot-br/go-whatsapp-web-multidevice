@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limits
 - A process killed while it saves media can leave a hidden `.download-*` file in the media folder. Nothing removes it automatically.
-- The Chatwoot history import (`infrastructure/chatwoot/sync.go`, `downloadMedia`) still downloads whole files into memory. The integration is off by default (`CHATWOOT_ENABLED=false`); deployments that enable it keep that memory cost.
+- The Chatwoot integration still holds whole files in memory in two places: the history import (`infrastructure/chatwoot/sync.go`, `downloadMedia`) and live forwarding, which builds each message with its attachments in an in-memory request body, retries included (`infrastructure/chatwoot/client.go`, `createMessageWithAttachments`). The integration is off by default (`CHATWOOT_ENABLED=false`); deployments that enable it keep that memory cost.
 - PDF thumbnails for sent documents run `pdftoppm` as a separate process with its own memory use, which this release does not change.
 
 ## [v8.9.0+5] - 2026-12-15

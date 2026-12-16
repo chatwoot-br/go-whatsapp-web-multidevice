@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -48,6 +49,8 @@ func staticsWithMediaBeingSaved(t *testing.T) {
 	require.NoError(t, os.MkdirAll("statics/media", 0o755))
 	require.NoError(t, os.WriteFile("statics/media/1752404751-a.mp4", []byte("saved"), 0o600))
 	require.NoError(t, os.WriteFile("statics/media/.download-123", []byte("partial"), 0o600))
+	require.NoError(t, os.MkdirAll("statics/site", 0o755))
+	require.NoError(t, os.WriteFile("statics/site/index.html", []byte("index"), 0o600))
 }
 
 func assertStaticsStatus(t *testing.T, app *fiber.App, path string, want int) {
@@ -72,6 +75,7 @@ func TestServeStaticsHidesMediaBeingSaved(t *testing.T) {
 
 		for path, want := range map[string]int{
 			"/statics/media/1752404751-a.mp4":       fiber.StatusOK,
+			"/statics/site/":                        fiber.StatusOK,
 			"/statics/media/.download-123":          fiber.StatusNotFound,
 			"/statics/media/%2Edownload-123":        fiber.StatusNotFound,
 			"/statics/media%2F.download-123":        fiber.StatusNotFound,
@@ -84,7 +88,8 @@ func TestServeStaticsHidesMediaBeingSaved(t *testing.T) {
 }
 
 // Windows opens .download-123 under its short name too, so the route must check
-// the name on disk. A symlink stands in for that short name.
+// the name on disk. A symlink stands in for that short name, and another for a
+// folder index that leads to it.
 func TestServeStaticsHidesMediaBeingSavedUnderAnotherName(t *testing.T) {
 	staticsWithMediaBeingSaved(t)
 	if err := os.Symlink(".download-123", "statics/media/DOWNLO~1"); err != nil {
@@ -93,8 +98,11 @@ func TestServeStaticsHidesMediaBeingSavedUnderAnotherName(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
+	require.NoError(t, os.MkdirAll("statics/media/album", 0o755))
+	require.NoError(t, os.Symlink(filepath.Join("..", ".download-123"), "statics/media/album/index.html"))
 	app := fiber.New(restFiberConfig(nil))
 	serveStatics(app)
 
 	assertStaticsStatus(t, app, "/statics/media/DOWNLO~1", fiber.StatusNotFound)
+	assertStaticsStatus(t, app, "/statics/media/album/", fiber.StatusNotFound)
 }
