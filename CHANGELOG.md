@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v8.9.0+6] - 2026-12-16
+
+### Fixed
+- **media: received files are decrypted straight to disk instead of in memory** (port of upstream `3b8ef48`, #874). `ExtractMedia` held each whole file in RAM, so a burst of large videos could exceed a 512 MiB container limit and get the process killed. It now writes a temp file in the destination folder and renames it into place; a download that fails or times out removes its temp file. Upstream's audio sniffing is not in this fork, so that part of the commit was left out.
+- **media: files announced above the 500 MB cap are refused before downloading.** The caption is still forwarded. Media that announces no size, or a false one, stops at the cap while it downloads.
+- **statics: hidden files are no longer served.** Media being saved has a hidden name under `statics/`, so a partial file cannot be fetched from the public route.
+- **webhook: messages with media to download get 5 minutes to save it and deliver the webhook, up from 30 seconds** (the limit upstream uses since v10.0.0). Saving to disk depends on volume speed, and a save that used up the 30 seconds lost the whole message. Other messages keep the 30 seconds.
+
+### Known limits
+- A process killed while it saves media can leave a hidden `.download-*` file in the media folder. Nothing removes it automatically.
+- The Chatwoot integration still holds whole files in memory in two places: the history import (`infrastructure/chatwoot/sync.go`, `downloadMedia`) and live forwarding, which builds each message with its attachments in an in-memory request body, retries included (`infrastructure/chatwoot/client.go`, `createMessageWithAttachments`). The integration is off by default (`CHATWOOT_ENABLED=false`); deployments that enable it keep that memory cost.
+- PDF thumbnails for sent documents run `pdftoppm` as a separate process with its own memory use, which this release does not change.
+
 ## [v8.9.0+5] - 2026-12-15
 
 ### Fixed

@@ -2,10 +2,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -55,6 +58,48 @@ func restFiberConfig(engine fiber.Views) fiber.Config {
 	}
 }
 
+// serveStatics publishes ./statics without authentication. Received media is
+// written there under a hidden name until it is verified, so hidden files are
+// not served.
+func serveStatics(app *fiber.App) {
+	app.Static(config.AppBasePath+"/statics", "./statics", fiber.Static{
+		CacheDuration: 10 * time.Second,
+		Next: func(c *fiber.Ctx) bool {
+			// Same rule as fiber's: "/statics/../x" leaves a path shorter than
+			// the prefix, which the file server then opens whole.
+			path, prefix := string(c.Context().Path()), len(c.Route().Path)
+			if len(path) >= prefix {
+				path = path[prefix:]
+			}
+			return !isVisibleStatic(path)
+		},
+	})
+}
+
+// isVisibleStatic looks at the file's name on disk because Windows opens the
+// same file under other spellings, such as DOWNLO~1 for .download-123;
+// EvalSymlinks returns the real name there. IsLocal refuses the colon of NTFS
+// stream names. For a folder the file server opens its index.html, so that
+// file is the one checked.
+func isVisibleStatic(urlPath string) bool {
+	name := filepath.Join(".", filepath.FromSlash(urlPath))
+	if !filepath.IsLocal(name) {
+		return false
+	}
+	realPath, err := filepath.EvalSymlinks(filepath.Join("statics", name))
+	if err != nil || strings.HasPrefix(filepath.Base(realPath), ".") {
+		return false
+	}
+	if info, err := os.Stat(realPath); err != nil || !info.IsDir() {
+		return err == nil
+	}
+	realIndex, err := filepath.EvalSymlinks(filepath.Join(realPath, "index.html"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return err == nil && !strings.HasPrefix(filepath.Base(realIndex), ".")
+}
+
 func restServer(_ *cobra.Command, _ []string) {
 	engine := html.NewFileSystem(http.FS(EmbedIndex), ".html")
 	engine.AddFunc("isEnableBasicAuth", func(token any) bool {
@@ -70,7 +115,7 @@ func restServer(_ *cobra.Command, _ []string) {
 
 	app := fiber.New(fiberConfig)
 
-	app.Static(config.AppBasePath+"/statics", "./statics")
+	serveStatics(app)
 	app.Use(config.AppBasePath+"/components", filesystem.New(filesystem.Config{
 		Root:       http.FS(EmbedViews),
 		PathPrefix: "views/components",

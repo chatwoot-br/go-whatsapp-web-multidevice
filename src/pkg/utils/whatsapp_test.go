@@ -2,11 +2,17 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"strings"
 	"testing"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
 )
@@ -423,6 +429,127 @@ func TestExtractMediaInfoIncludesDirectPath(t *testing.T) {
 				t.Fatalf("fileLength = %d, want %d", gotFileLength, fileLength)
 			}
 		})
+	}
+}
+
+// A document announced above the cap is refused before any download, so it is
+// never fetched just to be rejected, and nothing is left on disk (upstream #874).
+func TestExtractMediaRefusesAnnouncedOversizeBeforeDownload(t *testing.T) {
+	dir := t.TempDir()
+	doc := &waE2E.DocumentMessage{FileLength: proto.Uint64(2 << 30), DirectPath: proto.String("/v/doc")}
+
+	// A nil client would fail any download with ErrClientIsNil.
+	_, err := ExtractMedia(context.Background(), nil, dir, doc)
+	if err == nil || !strings.Contains(err.Error(), "exceeds the maximum limit") {
+		t.Fatalf("ExtractMedia error = %v, want the size limit error", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("storage dir has %d entries, want none", len(entries))
+	}
+}
+
+// A failed download must not leave its temp file behind (upstream #874).
+func TestExtractMediaRemovesTempFileOnDownloadFailure(t *testing.T) {
+	dir := t.TempDir()
+	doc := &waE2E.DocumentMessage{FileLength: proto.Uint64(10), DirectPath: proto.String("/v/doc")}
+
+	_, err := ExtractMedia(context.Background(), nil, dir, doc)
+	if !errors.Is(err, whatsmeow.ErrClientIsNil) {
+		t.Fatalf("ExtractMedia error = %v, want ErrClientIsNil", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("storage dir has %d entries, want none", len(entries))
+	}
+}
+
+// whatsmeow retries a download, on the same host or the next one, by copying
+// into the same file again. A partial first attempt must not stay in front of
+// the second attempt's bytes (upstream #874).
+func TestDownloadFileStartsEachAttemptEmpty(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	f := downloadFile{File: file, ctx: context.Background(), maxSize: 1 << 20}
+
+	// The same io.Copy shape as whatsmeow: a TeeReader source, so the copy
+	// goes through the destination's ReadFrom.
+	for _, attempt := range []string{"partial bytes from the first host", "second"} {
+		if _, err := io.Copy(f, io.TeeReader(strings.NewReader(attempt), io.Discard)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "second" {
+		t.Fatalf("file = %q, want only the last attempt %q", got, "second")
+	}
+}
+
+// Media that announces no size, or a false one, must stop at the cap while it
+// downloads instead of filling the volume, and must not be fetched again from
+// the next host.
+func TestDownloadFileStopsAtTheCapWhileDownloading(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		size     int
+		wantSize int64
+		wantErr  bool
+	}{
+		// A 1000-byte file travels as 1008 bytes padded plus a 10-byte MAC.
+		{name: "file at the cap", size: 1018, wantSize: 1018},
+		{name: "far over the cap", size: 1 << 20, wantSize: 1027, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			file, err := os.CreateTemp(t.TempDir(), "download")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+
+			// whatsmeow copies through a TeeReader, which makes io.Copy use ReadFrom.
+			body := io.TeeReader(bytes.NewReader(make([]byte, tt.size)), io.Discard)
+			_, err = io.Copy(downloadFile{File: file, ctx: ctx, cancel: cancel, maxSize: 1000}, body)
+			if (err != nil) != tt.wantErr || (ctx.Err() != nil) != tt.wantErr {
+				t.Fatalf("copy error = %v, download canceled = %v, want both %v", err, ctx.Err() != nil, tt.wantErr)
+			}
+			info, err := file.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Size() != tt.wantSize {
+				t.Fatalf("file holds %d bytes, want %d", info.Size(), tt.wantSize)
+			}
+		})
+	}
+}
+
+// whatsmeow hashes and decrypts the saved file without looking at the context,
+// so an expired deadline has to stop those reads.
+func TestDownloadFileStopsReadingAfterCancellation(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	f := downloadFile{File: file, ctx: ctx, cancel: cancel, maxSize: 1000}
+	if _, err := io.Copy(f, strings.NewReader("encrypted bytes")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	cancel(nil)
+
+	// The same io.Copy shape as whatsmeow's hash and MAC checks.
+	if n, err := io.Copy(sha256.New(), f); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("read %d bytes with error %v, want none and context.Canceled", n, err)
 	}
 }
 

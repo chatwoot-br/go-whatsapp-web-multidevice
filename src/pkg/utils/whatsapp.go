@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"mime"
 	"net/url"
 	"os"
@@ -547,17 +548,100 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 		return extractedMedia, nil
 	}
 
-	data, err := client.Download(ctx, mediaFile)
-	if err != nil {
-		return extractedMedia, err
-	}
-
-	// Validate file size before writing to disk
+	// Refuse by the size the message announces before downloading anything, so
+	// an oversized document is not fetched in full only to be rejected.
 	maxFileSize := config.WhatsappSettingMaxDownloadSize
-	if int64(len(data)) > maxFileSize {
+	if sized, ok := mediaFile.(interface{ GetFileLength() uint64 }); ok && sized.GetFileLength() > uint64(maxFileSize) {
 		return extractedMedia, fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
 	}
 
+	// Decrypt straight to disk: Download holds the whole file in memory.
+	// DownloadToFile checks the MAC and the SHA-256 like Download does.
+	file, err := os.CreateTemp(storageLocation, ".download-*")
+	if err != nil {
+		return extractedMedia, err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(file.Name())
+		}
+	}()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	err = client.DownloadToFile(ctx, mediaFile, downloadFile{File: file, ctx: ctx, cancel: cancel, maxSize: maxFileSize})
+	var info os.FileInfo
+	if err == nil {
+		info, err = file.Stat()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	// Past the deadline nobody delivers the file, so it must not be published.
+	if cause := context.Cause(ctx); cause != nil {
+		err = cause
+	}
+	if err != nil {
+		return extractedMedia, err
+	}
+	// downloadFile's limit leaves room for the encryption overhead.
+	if info.Size() > maxFileSize {
+		err = fmt.Errorf("file size exceeds the maximum limit of %d bytes", maxFileSize)
+		return extractedMedia, err
+	}
+
+	extractedMedia = describeExtractedMedia(storageLocation, mediaFile)
+	err = os.Rename(file.Name(), extractedMedia.MediaPath)
+	return extractedMedia, err
+}
+
+// mediaEncryptionOverhead is the most an encrypted download exceeds the file
+// it holds: one AES block of padding and WhatsApp's 10-byte MAC.
+const mediaEncryptionOverhead = 16 + 10
+
+// downloadFile is the file ExtractMedia hands to DownloadToFile. Not being an
+// *os.File, it skips whatsmeow's fallocate, which fails on filesystems that do
+// not support it. It embeds the interface, so io.Copy finds no promoted
+// os.File.WriteTo and every read goes through Read.
+type downloadFile struct {
+	whatsmeow.File
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	maxSize int64
+}
+
+// ReadFrom receives each download attempt: whatsmeow makes one io.Copy per
+// attempt but does not rewind the file when it falls back to the next host, so
+// every attempt starts on an empty file. The announced size can be missing or
+// wrong, so the cap also applies here; canceling keeps whatsmeow from fetching
+// the same oversized file from its other hosts.
+func (f downloadFile) ReadFrom(r io.Reader) (int64, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	if err := f.Truncate(0); err != nil {
+		return 0, err
+	}
+	limit := f.maxSize + mediaEncryptionOverhead
+	n, err := io.Copy(f.File, io.LimitReader(r, limit+1))
+	if err == nil && n > limit {
+		err = fmt.Errorf("file size exceeds the maximum limit of %d bytes", f.maxSize)
+		f.cancel(err)
+	}
+	return n, err
+}
+
+// Read stops whatsmeow's checks and decryption once ctx ends: they read the
+// whole file three times from disk without consulting it.
+func (f downloadFile) Read(p []byte) (int, error) {
+	if err := f.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return f.File.Read(p)
+}
+
+// describeExtractedMedia returns the MIME type, caption and a new storage path
+// for mediaFile.
+func describeExtractedMedia(storageLocation string, mediaFile whatsmeow.DownloadableMessage) (extractedMedia ExtractedMedia) {
 	var originalFilename string
 
 	switch media := mediaFile.(type) {
@@ -580,11 +664,7 @@ func ExtractMedia(ctx context.Context, client *whatsmeow.Client, storageLocation
 	extension := determineMediaExtension(originalFilename, extractedMedia.MimeType)
 
 	extractedMedia.MediaPath = fmt.Sprintf("%s/%d-%s%s", storageLocation, time.Now().Unix(), uuid.NewString(), extension)
-	err = os.WriteFile(extractedMedia.MediaPath, data, 0600)
-	if err != nil {
-		return extractedMedia, err
-	}
-	return extractedMedia, nil
+	return extractedMedia
 }
 
 // SanitizePhone sanitizes phone number by adding appropriate WhatsApp suffix
