@@ -263,7 +263,10 @@ Note: Command-line flags will override any values set in environment variables o
 - Linux (x86_64, ARM64)
 - Windows (x86_64) - WSL recommended
 
-> **Note**: Releases no longer ship macOS binaries. On a Mac, [build your own binary](#build-your-own-binary) or use Docker.
+> **Note**: Releases of this fork no longer ship macOS binaries. On a Mac, build from this fork's source
+> (`git clone https://github.com/chatwoot-br/go-whatsapp-web-multidevice`, then the
+> [build steps](#build-your-own-binary)) or run its image `ghcr.io/chatwoot-br/go-whatsapp-web-multidevice`.
+> The clone, download and image links elsewhere in this readme point to the upstream project.
 
 ### Dependencies (without docker)
 

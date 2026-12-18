@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Removed
-- **release: macOS binaries are no longer published.** The `build-macos` job is gone from the Release workflow. GitHub stopped assigning it a hosted macOS runner, so the Release runs for `v8.9.0+3`, `v8.9.0+5` and `v8.9.0+6` failed with that job cancelled after 15 minutes in the queue. Releases now ship Linux and Windows zips with `checksums.txt` only; `checksums-macos.txt` and the `darwin` zips are gone. The last release with macOS binaries is `v8.9.0+2`. On a Mac, build from source or run the Docker image.
+- **release: macOS binaries are no longer published.** The `build-macos` job is gone from the Release workflow. GitHub stopped assigning it a hosted macOS runner, so the Release runs for `v8.9.0+3`, `v8.9.0+5` and `v8.9.0+6` failed with that job cancelled after 15 minutes in the queue. Releases now ship Linux and Windows zips with `checksums.txt` only; `checksums-macos.txt` and the `darwin` zips are gone. The last release with macOS binaries is `v8.9.0+2`. On a Mac, build from this fork's source or run `ghcr.io/chatwoot-br/go-whatsapp-web-multidevice`.
 
 ## [v8.9.0+6] - 2026-12-16
 
