@@ -114,6 +114,6 @@ deviceID := client.Store.ID.ToNonAD().String()  // ✅ "6289605618749@s.whatsapp
 - HTML/JS assets embedded in binary via `go:embed`
 - Database: SQLite default, PostgreSQL via `DB_URI` env var
 - Docker: multi-stage alpine build, non-root user `gowauser` (uid 20001)
-- CI: GitHub Actions → GoReleaser (Linux/Windows/macOS) + multi-arch Docker (GHCR + Docker Hub)
+- CI: GitHub Actions → GoReleaser (Linux/Windows; no macOS binaries) + multi-arch Docker (GHCR + Docker Hub)
 - Hot reload: `.air.toml` configured (excludes `statics/`, `storages/`)
 - `status@broadcast` chat always returns name "Status" regardless of other naming
