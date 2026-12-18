@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Removed
+- **release: macOS binaries are no longer published.** The `build-macos` job is gone from the Release workflow. GitHub stopped assigning it a hosted macOS runner, so the Release runs for `v8.9.0+3`, `v8.9.0+5` and `v8.9.0+6` failed with that job cancelled after 15 minutes in the queue. Releases now ship Linux and Windows zips with `checksums.txt` only; `checksums-macos.txt` and the `darwin` zips are gone. The last release with macOS binaries is `v8.9.0+2`. On a Mac, build from source or run the Docker image.
+
 ## [v8.9.0+6] - 2026-12-16
 
 ### Fixed

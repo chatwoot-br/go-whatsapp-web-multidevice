@@ -261,8 +261,9 @@ Note: Command-line flags will override any values set in environment variables o
 ### Platform Support
 
 - Linux (x86_64, ARM64)
-- macOS (Intel, Apple Silicon)
 - Windows (x86_64) - WSL recommended
+
+> **Note**: Releases no longer ship macOS binaries. On a Mac, [build your own binary](#build-your-own-binary) or use Docker.
 
 ### Dependencies (without docker)
 
