@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **devices: with `DB_KEYS_URI`, a number unlinked on the phone works again after it is paired and the gateway restarts.** The logout left the number's keys in that database, and at the next start those old keys kept the new session out. Every message the number sent then failed with `FOREIGN KEY constraint failed`, and the messages it received never appeared. The logout now deletes the keys of the unlinked session, and the gateway prepares the database for the new one. A number already in this state recovers at the next start, without pairing it again; the old keys are deleted when it is next unlinked or logged out. Installs that leave `DB_KEYS_URI` empty were not affected.
+- **messages: "Delete for me" on the phone now deletes the message from the gateway.** The message stayed in `GET /chat/:chat_jid/messages` and on the page for the first number loaded at start and for a number paired since the last start, and `POST /message/:message_id/delete` had the same defect. It could also stay when the other side of the conversation was a number on the same gateway, and the `message.deleted` webhook then described the other number's copy. The message now goes with its reactions, edit history and Chatwoot link, only for the number that deleted it. Messages deleted on the phone before this version stay stored; `POST /message/:message_id/delete` removes one.
 
 ## [v8.9.0+7] - 2026-12-21
 

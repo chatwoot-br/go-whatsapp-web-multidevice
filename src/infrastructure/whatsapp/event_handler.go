@@ -88,8 +88,9 @@ func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
 func handleDeleteForMe(ctx context.Context, evt *events.DeleteForMe, chatStorageRepo domainChatStorage.IChatStorageRepository, deviceID string, client *whatsmeow.Client) {
 	log.Infof("Deleted message %s for %s", evt.MessageID, evt.SenderJID.String())
 
-	// Find the message to get its chat JID
-	message, err := chatStorageRepo.GetMessageByID(evt.MessageID)
+	// Another number on this gateway can hold the same message, and chatStorageRepo can be bound to an ID other
+	// than the number's JID, so the lookup and the delete both name the number.
+	message, err := chatStorageRepo.GetMessageByIDAndDevice(deviceID, evt.MessageID)
 	if err != nil {
 		log.Errorf("Failed to find message %s for deletion: %v", evt.MessageID, err)
 		return
@@ -100,8 +101,7 @@ func handleDeleteForMe(ctx context.Context, evt *events.DeleteForMe, chatStorage
 		return
 	}
 
-	// Delete the message from database
-	if err := chatStorageRepo.DeleteMessage(evt.MessageID, message.ChatJID); err != nil {
+	if err := chatStorageRepo.DeleteMessageByDevice(deviceID, evt.MessageID, message.ChatJID); err != nil {
 		log.Errorf("Failed to delete message %s from database: %v", evt.MessageID, err)
 	} else {
 		log.Infof("Successfully deleted message %s from database", evt.MessageID)
