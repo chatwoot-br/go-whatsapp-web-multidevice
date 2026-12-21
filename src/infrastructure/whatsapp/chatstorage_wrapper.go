@@ -203,14 +203,6 @@ func (r *deviceChatStorage) GetChatMessageCountByDevice(deviceID, chatJID string
 	return r.base.GetChatMessageCountByDevice(deviceID, chatJID)
 }
 
-func (r *deviceChatStorage) GetTotalMessageCount() (int64, error) {
-	return r.base.GetTotalMessageCount()
-}
-
-func (r *deviceChatStorage) GetTotalChatCount() (int64, error) {
-	return r.base.GetTotalChatCount()
-}
-
 func (r *deviceChatStorage) GetFilteredChatCount(filter *domainChatStorage.ChatFilter) (int64, error) {
 	if filter != nil && filter.DeviceID == "" {
 		filter.DeviceID = r.deviceID
@@ -224,18 +216,6 @@ func (r *deviceChatStorage) GetChatNameWithPushName(jid types.JID, chatJID strin
 
 func (r *deviceChatStorage) GetChatNameWithPushNameByDevice(deviceID string, jid types.JID, chatJID string, senderUser string, pushName string) string {
 	return r.base.GetChatNameWithPushNameByDevice(deviceID, jid, chatJID, senderUser, pushName)
-}
-
-func (r *deviceChatStorage) GetStorageStatistics() (chatCount int64, messageCount int64, err error) {
-	return r.base.GetStorageStatistics()
-}
-
-func (r *deviceChatStorage) TruncateAllChats() error {
-	return r.base.TruncateAllChats()
-}
-
-func (r *deviceChatStorage) TruncateAllDataWithLogging(logPrefix string) error {
-	return r.base.TruncateAllDataWithLogging(logPrefix)
 }
 
 func (r *deviceChatStorage) InitializeSchema() error {
