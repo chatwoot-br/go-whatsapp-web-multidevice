@@ -29,7 +29,14 @@ export default {
         async fetchDevices() {
             try {
                 const res = await window.http.get(`/devices`);
+                const wasListed = this.selectedDevice !== null;
                 this.deviceList = res.data.results || [];
+                // An ID that was never listed stays selected: it was typed in, or created after this
+                // request was sent.
+                if (wasListed && !this.selectedDevice) {
+                    this.selectedDeviceId = '';
+                    this.$emit('device-selected', '');
+                }
                 if (!this.selectedDeviceId && this.deviceList.length > 0) {
                     const first = this.deviceList[0].id || this.deviceList[0].device;
                     this.setDeviceContext(first);
