@@ -412,7 +412,7 @@ paths:
       summary: Logout device
       description: |
         Asks WhatsApp to unlink the device, deletes the sessions and keys saved for its number, and removes
-        it from the list.
+        it from the list. The JID it is paired with is accepted in place of the device ID.
 
         The session is deleted from this server even when WhatsApp cannot be reached or does not answer.
         The answer is still 200, with the reason in `results.whatsapp_error`. The phone may then keep
@@ -434,7 +434,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GenericResponse'
+                $ref: '#/components/schemas/LogoutResponse'
         '404':
           description: Device not found
           content:
@@ -3896,6 +3896,7 @@ components:
           properties:
             device_id:
               type: string
+              description: ID of the device that was logged out, also when the request named it by its JID.
               example: '6289605618701'
             revoked_on_whatsapp:
               type: array
@@ -3911,7 +3912,7 @@ components:
               example: ['6289605618701:1@s.whatsapp.net']
             whatsapp_error:
               type: string
-              description: Why a deleted session was not unlinked on WhatsApp. Absent when all of them were.
+              description: Why a deleted session was not unlinked on WhatsApp. Absent when all of them were. It comes with a non-empty `revoked_on_whatsapp` when only an older session of the number was left linked.
               example: websocket not connected
     GenericResponse:
       type: object

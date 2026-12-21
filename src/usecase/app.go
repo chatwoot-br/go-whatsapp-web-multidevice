@@ -182,9 +182,9 @@ func (service *serviceApp) Logout(ctx context.Context, deviceID string) (respons
 
 	websocket.Broadcast <- websocket.BroadcastMessage{
 		Code:    "DEVICE_REMOVED",
-		Message: fmt.Sprintf("Device %s removed from this server", deviceID),
+		Message: fmt.Sprintf("Device %s removed from this server", response.DeviceID),
 		Result: map[string]any{
-			"device_id": deviceID,
+			"device_id": response.DeviceID,
 			"devices":   devices,
 		},
 	}

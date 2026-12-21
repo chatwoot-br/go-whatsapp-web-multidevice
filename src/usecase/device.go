@@ -94,9 +94,9 @@ func (s *serviceDevice) LogoutDevice(ctx context.Context, deviceID string) (doma
 
 	websocket.Broadcast <- websocket.BroadcastMessage{
 		Code:    "DEVICE_REMOVED",
-		Message: fmt.Sprintf("Device %s removed from this server", deviceID),
+		Message: fmt.Sprintf("Device %s removed from this server", response.DeviceID),
 		Result: map[string]any{
-			"device_id": deviceID,
+			"device_id": response.DeviceID,
 			"devices":   devices,
 		},
 	}
@@ -109,7 +109,10 @@ func (s *serviceDevice) LogoutDevice(ctx context.Context, deviceID string) (doma
 func logoutMessage(result domainDevice.LogoutResult) string {
 	switch {
 	case len(result.DeletedLocally) == 0:
-		return "No saved session was found for this device. It is no longer listed."
+		return "No saved session was found for this device ID, and no device is listed under it."
+	case len(result.RevokedOnWhatsApp) > 0 && result.WhatsAppError != "":
+		return "Logged out on WhatsApp and session deleted from this server. An older session of the same number " +
+			"was deleted here only. The phone may still list it: remove it there, under Linked devices."
 	case result.WhatsAppError != "":
 		return "Session deleted from this server, but WhatsApp did not confirm the logout. " +
 			"The phone may still list this device: remove it there, under Linked devices."

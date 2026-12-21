@@ -86,6 +86,32 @@ func TestPurgeDeviceKeepsSessionOfAnotherSlot(t *testing.T) {
 	assert.Equal(t, shopSecondSession, other.GetClient().Store.ID.String())
 }
 
+// Intent: a slot can be logged out by the JID it is paired with, whatever its ID is. Answering that nothing
+// was found would leave the number connected. A JID that names one session leaves other slots alone.
+func TestPurgeDeviceFindsSlotByJID(t *testing.T) {
+	for name, test := range map[string]struct{ jid, loggedOut, kept, keptSession string }{
+		"number":             {otherNumber, "deposito", "caixa", shopSession},
+		"session of a slot":  {shopSecondSession, "balcao", "deposito", otherSession},
+		"session of no slot": {shopOldSession, shopOldSession, "balcao", shopSecondSession},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sessions, _ := newLogoutStore(t, shopSession, otherSession)
+			manager := newPairedManager(t, sessions, nil, map[string]string{"caixa": shopNumber, "deposito": otherNumber})
+			pairAgain(t, manager, sessions, "balcao", shopSecondSession)
+
+			result, err := manager.PurgeDevice(context.Background(), test.jid)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.loggedOut, result.DeviceID)
+			_, listed := manager.GetDevice(test.loggedOut)
+			assert.False(t, listed, "the slot is still listed")
+			assert.Contains(t, savedSessions(t, sessions), test.keptSession)
+			_, listed = manager.GetDevice(test.kept)
+			assert.True(t, listed, "another slot was logged out")
+		})
+	}
+}
+
 // Intent: a logout only reports a deleted session when it is gone. When the database refuses, the slot
 // stays listed so the logout can be repeated.
 func TestPurgeDeviceKeepsSlotWhenDeletionFails(t *testing.T) {

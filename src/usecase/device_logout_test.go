@@ -41,6 +41,30 @@ func TestLogoutNamesWhatWhatsAppRevoked(t *testing.T) {
 		assert.Equal(t, "DEVICE_REMOVED", receive(t, broadcasts, "the removal to be broadcast").Code)
 	})
 
+	t.Run("WhatsApp confirms and an older session is left", func(t *testing.T) {
+		link := newWhatsAppLink(t)
+		link.answer = func(request *waBinary.Node) (waBinary.Node, bool) { return confirmation(request), true }
+		client, devices := newLoggedInDevice(t, link)
+		older := *client.Store
+		jid, err := types.ParseJID("6289605618749:3@s.whatsapp.net")
+		require.NoError(t, err)
+		older.ID = &jid
+		require.NoError(t, older.Save(context.Background()))
+		receiveBroadcast(t)
+
+		result, err := devices.LogoutDevice(context.Background(), testDeviceID)
+
+		require.NoError(t, err)
+		assert.Equal(t, domainDevice.LogoutResult{
+			DeviceID:          testDeviceID,
+			RevokedOnWhatsApp: []string{testDeviceID},
+			DeletedLocally:    []string{testDeviceID, "6289605618749:3@s.whatsapp.net"},
+			WhatsAppError:     "an older session of this number has no connection to log it out with",
+			Message: "Logged out on WhatsApp and session deleted from this server. An older session of the same number " +
+				"was deleted here only. The phone may still list it: remove it there, under Linked devices.",
+		}, result)
+	})
+
 	t.Run("WhatsApp never answers", func(t *testing.T) {
 		link := newWhatsAppLink(t)
 		// The gateway gives a request 45 seconds. Ending it when WhatsApp has the logout is the same
@@ -73,6 +97,19 @@ func TestLogoutNamesWhatWhatsAppRevoked(t *testing.T) {
 		assert.Equal(t, []string{testDeviceID}, result.RevokedOnWhatsApp)
 		assert.Empty(t, result.DeletedLocally)
 	})
+}
+
+// Intent: the web page drops its selected device by the ID in the removal broadcast, so it has to be the
+// slot's own ID when the logout named the slot by its number.
+func TestLogoutByNumberBroadcastsSlotID(t *testing.T) {
+	_, devices, _ := newPairedDevice(t)
+	broadcasts := receiveBroadcast(t)
+
+	_, err := devices.LogoutDevice(context.Background(), "6289605618749@s.whatsapp.net")
+
+	require.NoError(t, err)
+	removal := receive(t, broadcasts, "the removal to be broadcast")
+	assert.Equal(t, testDeviceID, removal.Result.(map[string]any)["device_id"])
 }
 
 // Intent, from the bug this fixes: whatsmeow's own logout waits for a redial in progress, so one that

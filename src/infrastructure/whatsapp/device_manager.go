@@ -196,27 +196,33 @@ const (
 	purgeTimeout   = 30 * time.Second
 )
 
+var errOlderSession = errors.New("an older session of this number has no connection to log it out with")
+
 // PurgeDevice logs a slot out. WhatsApp unlinks the device when it can be reached, and in any case this
 // server deletes the sessions and keys saved for the slot's number, the chat data stored under the slot's
 // ID and the slot itself.
 // A slot whose session could not be deleted stays listed: the next start would bring it back, and only
 // a listed slot can be logged out again.
+// Callers can also name the slot by its JID, so the result carries the ID of the slot that was logged out.
 func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) (domainDevice.LogoutResult, error) {
 	result := domainDevice.LogoutResult{DeviceID: deviceID, RevokedOnWhatsApp: []string{}, DeletedLocally: []string{}}
 	if deviceID == "" {
 		return result, fmt.Errorf("device id is required")
 	}
 
-	instance, _ := m.GetDevice(deviceID)
+	instance, found := m.GetDevice(deviceID)
+	if !found {
+		if instance = m.slotByJID(deviceID); instance != nil {
+			deviceID = instance.ID()
+			result.DeviceID = deviceID
+		}
+	}
 	number := pairedNumber(deviceID, instance)
 	var client *whatsmeow.Client
 	if instance != nil {
 		client = instance.GetClient()
 	}
-	session := ""
-	if client != nil && client.Store != nil && client.Store.ID != nil {
-		session = client.Store.ID.String()
-	}
+	session := sessionOf(instance)
 
 	revokeErr := whatsmeow.ErrNotConnected
 	// Logout waits for a redial in progress, however long it takes. ConnectionState does not.
@@ -227,8 +233,8 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) (domai
 		if session != "" {
 			result.RevokedOnWhatsApp = append(result.RevokedOnWhatsApp, session)
 		}
-		// Whatever else is deleted below is an older session, which has no client to log it out.
-		revokeErr = whatsmeow.ErrNotConnected
+		// Whatever else is deleted below is an older session, which no client uses.
+		revokeErr = errOlderSession
 	}
 
 	// An unanswered logout request can use up the caller's whole deadline.
@@ -243,7 +249,7 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) (domai
 	}
 	if len(result.DeletedLocally) > len(result.RevokedOnWhatsApp) {
 		result.WhatsAppError = revokeErr.Error()
-		logrus.WithError(revokeErr).Warnf("[DEVICE_MANAGER] WhatsApp did not confirm the logout of device %s", deviceID)
+		logrus.WithError(revokeErr).Warnf("[DEVICE_MANAGER] device %s had a session deleted that WhatsApp did not revoke", deviceID)
 	}
 	if err != nil {
 		return result, fmt.Errorf("device %s stays listed, since its session could not be deleted from this server (revoked on WhatsApp: %t): %w",
@@ -257,6 +263,29 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) (domai
 	}
 	m.RemoveDevice(deviceID)
 	return result, err
+}
+
+// slotByJID finds the slot that a JID belongs to. A JID with the linked device's suffix names one session,
+// so it does not match another slot paired with the same number.
+func (m *DeviceManager) slotByJID(jid string) *DeviceInstance {
+	for _, instance := range m.ListDevices() {
+		instance.RefreshIdentity()
+		if instance.JID() == jid || sessionOf(instance) == jid {
+			return instance
+		}
+	}
+	return nil
+}
+
+// sessionOf returns the JID of the session a slot's client uses, which is empty before pairing.
+func sessionOf(instance *DeviceInstance) string {
+	if instance == nil {
+		return ""
+	}
+	if client := instance.GetClient(); client != nil && client.Store != nil && client.Store.ID != nil {
+		return client.Store.ID.String()
+	}
+	return ""
 }
 
 // pairedNumber returns the JID a slot is paired with, without the linked device's suffix. Slots can be
@@ -286,11 +315,8 @@ func revokedOnWhatsApp(logoutErr error) bool {
 func (m *DeviceManager) sessionsInUse(except *DeviceInstance) map[string]bool {
 	inUse := make(map[string]bool)
 	for _, instance := range m.ListDevices() {
-		if instance == except {
-			continue
-		}
-		if client := instance.GetClient(); client != nil && client.Store != nil && client.Store.ID != nil {
-			inUse[client.Store.ID.String()] = true
+		if instance != except {
+			inUse[sessionOf(instance)] = true
 		}
 	}
 	return inUse

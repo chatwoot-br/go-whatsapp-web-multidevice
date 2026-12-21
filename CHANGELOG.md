@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **mcp: `whatsapp_logout` answers again.** In MCP mode it logged out and then never replied.
 
 ### Changed
-- **logout: the answer says what was revoked on WhatsApp and what was deleted from this server.** `POST /devices/:id/logout`, `GET /app/logout` and `whatsapp_logout` return `revoked_on_whatsapp` and `deleted_locally`, plus `whatsapp_error` when WhatsApp did not confirm. An offline logout, or one WhatsApp does not answer, returned HTTP 500; it is now HTTP 200 with that field filled in, and the phone may list the device under Linked devices until it is removed there. The `message` texts "Logout requested" and "Success logout" are gone.
+- **logout: the answer says what was revoked on WhatsApp and what was deleted from this server.** `POST /devices/:id/logout`, `GET /app/logout` and `whatsapp_logout` return `revoked_on_whatsapp` and `deleted_locally`, plus `whatsapp_error` when a deleted session was not revoked. `device_id` is the ID of the device that was logged out, and `POST /devices/:id/logout` also finds it by the JID it is paired with. An offline logout, or one WhatsApp does not answer, returned HTTP 500; it is now HTTP 200 with that field filled in, and the phone may list the device under Linked devices until it is removed there. The `message` texts "Logout requested" and "Success logout" are gone.
 - **logout: a device whose session could not be deleted stays listed**, so the logout can be repeated. HTTP 500 now only means that this server could not delete something, and the message says what.
 
 ### Removed
