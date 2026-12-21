@@ -156,13 +156,13 @@ func (m *DeviceManager) forgetUnlinked(instance *DeviceInstance) {
 	// Leaving the list comes before the check: of two devices unlinked together, the last one to leave
 	// finds no other and deletes the data. Their sessions cannot tell, since whatsmeow announces a
 	// logout before it deletes the session.
-	m.RemoveDevice(instance.ID())
+	m.removeDevicesOf(instance.GetClient())
 
 	number, storage := instance.JID(), instance.GetChatStorage()
 	if number == "" || storage == nil {
 		return
 	}
-	if m.linkedByAnotherClient(number, instance.GetClient()) {
+	if m.linkedOnListedDevice(number) {
 		logrus.Infof("[REMOTE_LOGOUT] Kept the chat data of %s, which another device has linked", number)
 		return
 	}
@@ -173,12 +173,24 @@ func (m *DeviceManager) forgetUnlinked(instance *DeviceInstance) {
 	logrus.Infof("[REMOTE_LOGOUT] Deleted the chat data of %s", number)
 }
 
-// linkedByAnotherClient compares clients because, after a restart, the first client's events reach one
-// instance while the list holds another.
-func (m *DeviceManager) linkedByAnotherClient(number string, except *whatsmeow.Client) bool {
-	for _, instance := range m.ListDevices() {
-		client := instance.GetClient()
-		if client == nil || client == except || client.Store == nil {
+// removeDevicesOf finds devices by client because, after a restart, the first client's events reach an
+// instance whose ID is not the listed one.
+func (m *DeviceManager) removeDevicesOf(client *whatsmeow.Client) {
+	if client == nil {
+		// Devices waiting to be paired have no client either.
+		return
+	}
+	for _, listed := range m.ListDevices() {
+		if listed.GetClient() == client {
+			m.RemoveDevice(listed.ID())
+		}
+	}
+}
+
+func (m *DeviceManager) linkedOnListedDevice(number string) bool {
+	for _, listed := range m.ListDevices() {
+		client := listed.GetClient()
+		if client == nil || client.Store == nil {
 			continue
 		}
 		// Read once: whatsmeow clears the ID when it deletes a session.
