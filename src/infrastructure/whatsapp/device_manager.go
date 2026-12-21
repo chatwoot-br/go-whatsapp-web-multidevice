@@ -149,6 +149,23 @@ func (m *DeviceManager) RemoveDevice(id string) {
 	}
 }
 
+// DisconnectAndRemove takes a slot off the list and ends its connection for good. The session stays saved,
+// so WhatsApp keeps the device linked: adding it again or restarting the gateway logs it in once more.
+func (m *DeviceManager) DisconnectAndRemove(id string) {
+	if instance, ok := m.GetDevice(id); ok {
+		if client := instance.GetClient(); client != nil {
+			disconnect(client)
+			// Disconnect only ends the retries. The five-minute check and any request that already holds the
+			// client could still dial with it, and a second login for the same session makes the gateway exit.
+			// whatsmeow refuses to dial once this is set. It is not saved, and a new client starts without it.
+			client.Store.Deleted = true
+			// A dial that had already passed that check can still connect.
+			go client.Disconnect()
+		}
+	}
+	m.RemoveDevice(id)
+}
+
 // forgetUnlinked removes a device that was unlinked on the phone, with its keys and the chat data of its
 // number. The data stays while another device has the same number linked, since both store it under that
 // number.
@@ -375,6 +392,20 @@ func endSession(ctx context.Context, client *whatsmeow.Client) error {
 	if client == nil {
 		return nil
 	}
+	disconnect(client)
+	if client.Store != nil && client.Store.ID != nil {
+		if err := client.Store.Delete(ctx); err != nil {
+			return err
+		}
+	}
+	// A redial that had already passed whatsmeow's check for a deleted session can still connect.
+	go client.Disconnect()
+	return nil
+}
+
+// disconnect returns after disconnectWait at the latest. The connection then closes when the redial it was
+// waiting for ends.
+func disconnect(client *whatsmeow.Client) {
 	disconnected := make(chan struct{})
 	go func() {
 		client.Disconnect()
@@ -384,14 +415,6 @@ func endSession(ctx context.Context, client *whatsmeow.Client) error {
 	case <-disconnected:
 	case <-time.After(disconnectWait):
 	}
-	if client.Store != nil && client.Store.ID != nil {
-		if err := client.Store.Delete(ctx); err != nil {
-			return err
-		}
-	}
-	// A redial that had already passed whatsmeow's check for a deleted session can still connect.
-	go client.Disconnect()
-	return nil
 }
 
 // deleteSavedSessions deletes every session saved for a number, and the keys that go with it, from the given

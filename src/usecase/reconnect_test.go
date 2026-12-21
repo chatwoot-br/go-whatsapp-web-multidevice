@@ -8,6 +8,8 @@ import (
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/helpers"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	waBinary "go.mau.fi/whatsmeow/binary"
 )
 
@@ -85,4 +87,58 @@ func TestRemovingOfflineDeviceEndsItsRetries(t *testing.T) {
 		t.Fatalf("remove: %v", err)
 	}
 	receive(t, ended, "the retries to end")
+}
+
+// Intent: a number removed from the list has no connection left, and the five-minute check cannot give it
+// a new one. Its session stays saved, so adding the number again connects it without another pairing.
+func TestRemovedDeviceStaysDisconnected(t *testing.T) {
+	ctx := context.Background()
+	link := newWhatsAppLink(t)
+	client, manager, logins := newPairedManager(t)
+	require.NoError(t, client.Connect())
+	link.acceptLogin(t)
+	receive(t, logins, "the number to log in")
+
+	require.NoError(t, NewDeviceService(manager).RemoveDevice(ctx, testDeviceID))
+	require.False(t, client.IsConnected(), "the number stayed connected after its removal")
+	// The check keeps the client it was given when the gateway started.
+	require.Error(t, client.Connect(), "the five-minute check connected a removed number")
+
+	instance, err := manager.EnsureClient(ctx, testDeviceID)
+	require.NoError(t, err)
+	again := instance.GetClient()
+	t.Cleanup(again.Disconnect)
+	require.NotNil(t, again.Store.ID, "the removal deleted the saved session")
+	require.NoError(t, again.Connect())
+}
+
+// Intent, from the bug this fixes: Disconnect waits for a redial in progress, so one that WhatsApp accepts
+// and never answers held the removal for as long. When the answer comes later, the connection is closed.
+func TestRemovalDoesNotWaitForStuckRedial(t *testing.T) {
+	link := newWhatsAppLink(t)
+	_, devices := newLoggedInDevice(t, link)
+	releaseDial := link.dial.hold(t)
+	link.drop(t)
+	receive(t, link.dial.reached, "the client to redial after the drop")
+
+	removed := make(chan error, 1)
+	go func() { removed <- devices.RemoveDevice(context.Background(), testDeviceID) }()
+	require.NoError(t, receive(t, removed, "the removal to answer"))
+
+	releaseClose := link.close.hold(t)
+	releaseDial()
+	receive(t, link.close.reached, "the late connection to be closed")
+	releaseClose()
+}
+
+// Intent: the gateway's start dials its numbers one by one from a list it read before. One removed before
+// its turn stays off the list and is not dialed.
+func TestStartSkipsRemovedDevice(t *testing.T) {
+	ctx := context.Background()
+	newWhatsAppLink(t)
+	_, manager, _ := newPairedManager(t)
+	require.NoError(t, NewDeviceService(manager).RemoveDevice(ctx, testDeviceID))
+
+	assert.Error(t, NewAppService(nil, manager).Reconnect(ctx, testDeviceID))
+	assert.Empty(t, manager.ListDevices())
 }

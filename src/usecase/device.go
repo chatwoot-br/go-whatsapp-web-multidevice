@@ -60,11 +60,7 @@ func (s *serviceDevice) RemoveDevice(_ context.Context, deviceID string) error {
 	if s.manager == nil {
 		return fmt.Errorf("device manager not initialized")
 	}
-	if inst, ok := s.manager.GetDevice(deviceID); ok && inst.State() == domainDevice.DeviceStateDisconnected {
-		// Its client may be retrying, and no request can stop it after it leaves the registry.
-		inst.GetClient().Disconnect()
-	}
-	s.manager.RemoveDevice(deviceID)
+	s.manager.DisconnectAndRemove(deviceID)
 	return nil
 }
 
