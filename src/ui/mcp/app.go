@@ -148,7 +148,7 @@ func (h *AppHandler) handleLoginWithCode(ctx context.Context, request mcp.CallTo
 func (h *AppHandler) toolLogout() mcp.Tool {
 	return mcp.NewTool(
 		"whatsapp_logout",
-		mcp.WithDescription("Sign out the current WhatsApp session and clear stored credentials."),
+		mcp.WithDescription("Sign out the current WhatsApp session and delete its credentials, chats and messages from this server."),
 		mcp.WithTitleAnnotation("Logout"),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),

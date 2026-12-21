@@ -243,10 +243,10 @@ const (
 var errOlderSession = errors.New("an older session of this number has no connection to log it out with")
 
 // PurgeDevice logs a slot out. WhatsApp unlinks the device when it can be reached, and in any case this
-// server deletes the sessions and keys saved for the slot's number, the chat data stored under the slot's
-// ID and the slot itself.
-// A slot whose session could not be deleted stays listed: the next start would bring it back, and only
-// a listed slot can be logged out again.
+// server deletes the sessions and keys saved for the slot's number, the chat data of that number and the
+// slot itself.
+// A slot whose session or chat data could not be deleted stays listed: the next start would bring the
+// session back, and only a listed slot still tells which number its ID stands for.
 // Callers can also name the slot by its JID, so the result carries the ID of the slot that was logged out.
 func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) (domainDevice.LogoutResult, error) {
 	result := domainDevice.LogoutResult{DeviceID: deviceID, RevokedOnWhatsApp: []string{}, DeletedLocally: []string{}}
@@ -300,13 +300,38 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) (domai
 			deviceID, len(result.RevokedOnWhatsApp) > 0, err)
 	}
 
-	if m.storage != nil {
-		if err = m.storage.DeleteDeviceData(deviceID); err != nil {
-			err = fmt.Errorf("the session of device %s was deleted from this server, but its chat data was not: %w", deviceID, err)
+	if err = m.deleteChatData(deviceID, number); err != nil {
+		if instance != nil {
+			// whatsmeow refuses to pair a client whose session was deleted. The slot needs a new one.
+			instance.SetClient(nil)
 		}
+		return result, fmt.Errorf("the session of device %s was deleted from this server, but its chat data was not: %w", deviceID, err)
 	}
 	m.RemoveDevice(deviceID)
-	return result, err
+	return result, nil
+}
+
+// deleteChatData deletes what is stored under a slot's number, and under its ID, which stands in for the
+// number until the slot is paired. The data stays while another device has the number linked. A logout has
+// to delete its own session first: of two that run together, the last one then finds no other.
+func (m *DeviceManager) deleteChatData(deviceID, number string) error {
+	if m.storage == nil {
+		return nil
+	}
+	owners := []string{deviceID}
+	if number != "" && number != deviceID {
+		owners = append(owners, number)
+	}
+	for _, owner := range owners {
+		if m.linkedOnListedDevice(owner) {
+			logrus.Infof("[DEVICE_MANAGER] Kept the chat data of %s, which another device has linked", owner)
+			continue
+		}
+		if err := m.storage.DeleteDeviceData(owner); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // slotByJID finds the slot that a JID belongs to. A JID with the linked device's suffix names one session,

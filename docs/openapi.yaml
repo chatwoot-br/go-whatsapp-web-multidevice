@@ -415,16 +415,20 @@ paths:
         - device
       summary: Logout device
       description: |
-        Asks WhatsApp to unlink the device, deletes the sessions and keys saved for its number, and removes
-        it from the list. The JID it is paired with is accepted in place of the device ID.
+        Asks WhatsApp to unlink the device, deletes the sessions and keys saved for its number, deletes the
+        chats, messages and Chatwoot links stored for that number, and removes the device from the list. The
+        JID it is paired with is accepted in place of the device ID.
+
+        Chats and messages stay while another device on this server has the same number linked. The logout of
+        the last one deletes them.
 
         The session is deleted from this server even when WhatsApp cannot be reached or does not answer.
         The answer is still 200, with the reason in `results.whatsapp_error`. The phone may then keep
         showing the device under Linked devices until someone removes it there. A logout that WhatsApp
         does not answer takes up to 45 seconds.
 
-        The answer is 500 when this server could not delete something, and the message says what. If it was
-        the session, the device stays listed so the logout can be repeated.
+        The answer is 500 when this server could not delete something, and the message says what. The device
+        then stays listed so the logout can be repeated.
       parameters:
         - name: device_id
           in: path
