@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
@@ -40,4 +41,26 @@ func TestPairedDeviceReturnsAfterFailedDial(t *testing.T) {
 			receive(t, logins, "the number to log in by itself")
 		})
 	}
+}
+
+// Intent: a number removed while offline stops trying to connect. It would otherwise come back after
+// the outage and forward its messages with no device in the list to show it.
+func TestRemovingOfflineDeviceEndsItsRetries(t *testing.T) {
+	link := newWhatsAppLink(t)
+	client, manager, _ := newPairedManager(t)
+	link.refusals.Store(math.MaxInt32)
+	release := link.dial.hold(t)
+
+	ended := make(chan struct{})
+	go func() {
+		client.DangerousInternals().AutoReconnect(context.Background())
+		close(ended)
+	}()
+	receive(t, link.dial.reached, "the number to retry")
+	release()
+
+	if err := NewDeviceService(manager).RemoveDevice(context.Background(), testDeviceID); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	receive(t, ended, "the retries to end")
 }
