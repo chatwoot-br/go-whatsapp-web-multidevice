@@ -111,9 +111,7 @@ func (service serviceUser) Info(ctx context.Context, request domainUser.InfoRequ
 			}
 		}
 
-		if userInfo.VerifiedName != nil {
-			data.VerifiedName = fmt.Sprintf("%v", *userInfo.VerifiedName)
-		}
+		data.VerifiedName = verifiedNameFromUserInfo(userInfo)
 		response.Data = append(response.Data, data)
 	}
 
