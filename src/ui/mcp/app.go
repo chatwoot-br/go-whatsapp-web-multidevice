@@ -160,11 +160,12 @@ func (h *AppHandler) handleLogout(ctx context.Context, _ mcp.CallToolRequest) (*
 		return nil, err
 	}
 
-	if err := h.appService.Logout(ctx, deviceID); err != nil {
+	response, err := h.appService.Logout(ctx, deviceID)
+	if err != nil {
 		return nil, err
 	}
 
-	return mcp.NewToolResultText(fmt.Sprintf("Logged out device %s successfully", deviceID)), nil
+	return mcp.NewToolResultStructured(response, response.Message), nil
 }
 
 func (h *AppHandler) toolReconnect() mcp.Tool {

@@ -88,7 +88,9 @@ paths:
       operationId: appLogout
       tags:
         - app
-      summary: Remove database and logout
+      summary: Log out and delete the saved session
+      description: |
+        Same as `POST /devices/{device_id}/logout`, for the device in the `X-Device-Id` header.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       responses:
@@ -97,7 +99,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GenericResponse'
+                $ref: '#/components/schemas/LogoutResponse'
         '500':
           description: Internal Server Error
           content:
@@ -408,7 +410,17 @@ paths:
       tags:
         - device
       summary: Logout device
-      description: Logout a specific device from WhatsApp and remove its session
+      description: |
+        Asks WhatsApp to unlink the device, deletes the sessions and keys saved for its number, and removes
+        it from the list. The JID it is paired with is accepted in place of the device ID.
+
+        The session is deleted from this server even when WhatsApp cannot be reached or does not answer.
+        The answer is still 200, with the reason in `results.whatsapp_error`. The phone may then keep
+        showing the device under Linked devices until someone removes it there. A logout that WhatsApp
+        does not answer takes up to 45 seconds.
+
+        The answer is 500 when this server could not delete something, and the message says what. If it was
+        the session, the device stays listed so the logout can be repeated.
       parameters:
         - name: device_id
           in: path
@@ -422,7 +434,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GenericResponse'
+                $ref: '#/components/schemas/LogoutResponse'
         '404':
           description: Device not found
           content:
@@ -3869,6 +3881,39 @@ components:
             qr_link:
               type: string
               example: 'http://localhost:3000/statics/images/qrcode/scan-qr-b0b7bb43-9a22-455a-814f-5a225c743310.png'
+    LogoutResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: 'Session deleted from this server, but WhatsApp did not confirm the logout. The phone may still list this device: remove it there, under Linked devices.'
+        results:
+          type: object
+          required: [device_id, revoked_on_whatsapp, deleted_locally]
+          properties:
+            device_id:
+              type: string
+              description: ID of the device that was logged out, also when the request named it by its JID.
+              example: '6289605618701'
+            revoked_on_whatsapp:
+              type: array
+              description: Sessions that WhatsApp confirmed it unlinked. Empty when it could not be reached or did not answer.
+              items:
+                type: string
+              example: []
+            deleted_locally:
+              type: array
+              description: Sessions deleted from this server with their keys, older ones of the same number included.
+              items:
+                type: string
+              example: ['6289605618701:1@s.whatsapp.net']
+            whatsapp_error:
+              type: string
+              description: Why a deleted session was not unlinked on WhatsApp. Absent when all of them were. It comes with a non-empty `revoked_on_whatsapp` when only an older session of the number was left linked.
+              example: websocket not connected
     GenericResponse:
       type: object
       properties:

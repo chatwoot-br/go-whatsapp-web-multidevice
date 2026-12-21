@@ -130,14 +130,14 @@ func (handler *Device) LoginDeviceWithCode(c *fiber.Ctx) error {
 
 func (handler *Device) LogoutDevice(c *fiber.Ctx) error {
 	deviceID := c.Params("device_id")
-	err := handler.Service.LogoutDevice(c.UserContext(), deviceID)
+	response, err := handler.Service.LogoutDevice(c.UserContext(), deviceID)
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
-		Message: "Logout requested",
-		Results: nil,
+		Message: response.Message,
+		Results: response,
 	})
 }
 
