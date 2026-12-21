@@ -284,30 +284,31 @@ func TestSyncKeysDeviceUsesValueEquality(t *testing.T) {
 	}
 }
 
-func TestSyncKeysDeviceMatchesAcrossADAndNonADFormats(t *testing.T) {
-	ctx := context.Background()
-	primaryStore := newTestSQLStore(t)
-	keysStore := newTestSQLStore(t)
-	adJID := types.NewADJID("6281666666666", types.WhatsAppDomain, 50)
-	nonADJID := adJID.ToNonAD()
+// Intent, from the bug this fixes: a number paired again works after a restart even when the keys store
+// still holds its earlier session. The new session needs its own row there to save any key.
+func TestSyncKeysDeviceAddsNewSessionOfSameNumber(t *testing.T) {
+	session := types.NewADJID("6281666666666", types.WhatsAppDomain, 50)
+	for name, earlier := range map[string]types.JID{
+		"earlier linked device": types.NewADJID("6281666666666", types.WhatsAppDomain, 49),
+		"no device suffix":      types.NewJID("6281666666666", types.DefaultUserServer),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			primaryStore := newTestSQLStore(t)
+			keysStore := newTestSQLStore(t)
+			if err := newTestStoreDevice(primaryStore, session, "primary").Save(ctx); err != nil {
+				t.Fatalf("save primary device: %v", err)
+			}
+			if err := newTestStoreDevice(keysStore, earlier, "keys").Save(ctx); err != nil {
+				t.Fatalf("save keys device: %v", err)
+			}
 
-	primaryDevice := newTestStoreDevice(primaryStore, adJID, "primary")
-	keysDevice := newTestStoreDevice(keysStore, nonADJID, "keys")
-	if err := primaryDevice.Save(ctx); err != nil {
-		t.Fatalf("save primary device: %v", err)
-	}
-	if err := keysDevice.Save(ctx); err != nil {
-		t.Fatalf("save keys device: %v", err)
-	}
+			syncKeysDevice(ctx, primaryStore, keysStore, session)
 
-	syncKeysDevice(ctx, primaryStore, keysStore, adJID)
-
-	devices, err := keysStore.GetAllDevices(ctx)
-	if err != nil {
-		t.Fatalf("get keys devices: %v", err)
-	}
-	if len(devices) != 1 {
-		t.Fatalf("expected keys DB to avoid duplicating AD and non-AD JIDs, got %d devices", len(devices))
+			if err := sqlstore.NewSQLStore(keysStore, session).PutSession(ctx, "5511900000000:0", []byte("signal session")); err != nil {
+				t.Fatalf("the new session cannot save its keys: %v", err)
+			}
+		})
 	}
 }
 

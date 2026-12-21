@@ -49,20 +49,19 @@ func syncKeysDevice(ctx context.Context, db, keysDB *sqlstore.Container, jid typ
 		return
 	}
 
-	devices, err := keysDB.GetAllDevices(ctx)
+	// Compared with the linked device's suffix: a number gets a new one when it is paired again, and the
+	// database refuses keys for a suffix without its own row.
+	saved, err := keysDB.GetDevice(ctx, *dev.ID)
 	if err != nil {
-		log.Errorf("Failed to get keys devices: %v", err)
+		log.Errorf("Failed to get keys device %s: %v", dev.ID, err)
 		return
 	}
-	targetJID := dev.ID.ToNonAD().String()
-	for _, existing := range devices {
-		if existing != nil && existing.ID != nil && existing.ID.ToNonAD().String() == targetJID {
-			return
-		}
+	if saved != nil {
+		return
 	}
 
 	if err := keysDB.PutDevice(ctx, dev); err != nil {
-		log.Errorf("Failed to sync keys device %s: %v", targetJID, err)
+		log.Errorf("Failed to sync keys device %s: %v", dev.ID, err)
 	}
 }
 
