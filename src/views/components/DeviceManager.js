@@ -19,7 +19,8 @@ export default {
     computed: {
         selectedDevice() {
             if (!this.selectedDeviceId) return null;
-            return this.deviceList.find(d => (d.id || d.device) === this.selectedDeviceId) || null;
+            // The API also accepts a device's JID, so the selection may hold one.
+            return this.deviceList.find(d => (d.id || d.device) === this.selectedDeviceId || d.jid === this.selectedDeviceId) || null;
         },
         isSelectedDeviceLoggedIn() {
             return this.selectedDevice?.state === 'logged_in';
@@ -76,7 +77,7 @@ export default {
                 showErrorInfo('Enter a device_id or create one first.');
                 return;
             }
-            this.setDeviceContext(this.deviceIdInput);
+            this.setDeviceContext(this.deviceIdInput.trim());
         },
         openDeleteModal(deviceId, jid) {
             const device = this.deviceList.find(d => (d.id || d.device) === deviceId);
