@@ -16,12 +16,6 @@ func GetClient() *whatsmeow.Client {
 	return cli
 }
 
-func getStoreContainers() (*sqlstore.Container, *sqlstore.Container) {
-	globalStateMu.RLock()
-	defer globalStateMu.RUnlock()
-	return db, keysDB
-}
-
 // InitializeDeviceManager creates the global DeviceManager if it doesn't exist.
 func InitializeDeviceManager(storeContainer, keysStoreContainer *sqlstore.Container, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceManager {
 	globalStateMu.Lock()
