@@ -1,9 +1,12 @@
 package whatsapp
 
 import (
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 // GetClient returns the current global client instance (alias for GetGlobalClient)
@@ -34,6 +37,17 @@ func GetDeviceManager() *DeviceManager {
 	globalStateMu.RLock()
 	defer globalStateMu.RUnlock()
 	return deviceManager
+}
+
+// newClient builds the client of any session. Its events have to reach handler(), which answers the
+// reconnect requests that DisableLoginAutoReconnect takes away from whatsmeow.
+func newClient(session *store.Device, logName string) *whatsmeow.Client {
+	// Filtered logging avoids the EOF errors that every reconnection brings.
+	client := whatsmeow.NewClient(session, newFilteredLogger(waLog.Stdout(logName, config.WhatsappLogLevel, true)))
+	client.EnableAutoReconnect = true
+	client.DisableLoginAutoReconnect = true
+	client.AutoTrustIdentity = true
+	return client
 }
 
 // ConnectAndKeepTrying dials once and returns the outcome. When the dial fails, whatsmeow's own

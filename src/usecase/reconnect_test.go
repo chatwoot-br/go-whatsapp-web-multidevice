@@ -8,6 +8,7 @@ import (
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/helpers"
+	waBinary "go.mau.fi/whatsmeow/binary"
 )
 
 // Intent: a paired number keeps trying to connect by itself after a reconnect request or the
@@ -41,6 +42,27 @@ func TestPairedDeviceReturnsAfterFailedDial(t *testing.T) {
 			receive(t, logins, "the number to log in by itself")
 		})
 	}
+}
+
+// Intent: a paired number whose reconnection fails after WhatsApp itself asks for it, with stream error
+// 515, keeps trying by itself until it is back.
+func TestPairedDeviceReturnsAfterWhatsAppAsksToReconnect(t *testing.T) {
+	link := newWhatsAppLink(t)
+	client, _, logins := newPairedManager(t)
+	if err := client.Connect(); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	send := link.acceptLogin(t)
+	receive(t, logins, "the number to log in")
+
+	// One refusal for the first dial and one for the first retry, so a single retry is not enough.
+	link.refusals.Store(2)
+	if err := send(waBinary.Node{Tag: "stream:error", Attrs: waBinary.Attrs{"code": "515"}}); err != nil {
+		t.Fatalf("ask to reconnect: %v", err)
+	}
+
+	link.acceptLogin(t)
+	receive(t, logins, "the number to log in again by itself")
 }
 
 // Intent: a number removed while offline stops trying to connect. It would otherwise come back after

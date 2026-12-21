@@ -19,7 +19,6 @@ import (
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
-	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -702,10 +701,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 		return nil, fmt.Errorf("failed to configure keys store: %w", err)
 	}
 
-	baseLogger := waLog.Stdout(fmt.Sprintf("Client-%s", deviceID), config.WhatsappLogLevel, true)
-	client := whatsmeow.NewClient(storeDevice, newFilteredLogger(baseLogger))
-	client.EnableAutoReconnect = true
-	client.AutoTrustIdentity = true
+	client := newClient(storeDevice, fmt.Sprintf("Client-%s", deviceID))
 
 	// Configure proxy if specified
 	if config.WhatsappProxyURL != "" {
