@@ -3,11 +3,13 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
+	fiberUtils "github.com/gofiber/fiber/v2/utils"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -72,7 +74,7 @@ func (h *AppHandler) toolLoginWithQR() mcp.Tool {
 }
 
 func (h *AppHandler) handleLoginWithQR(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	deviceID, err := h.defaultDeviceID()
+	deviceID, err := h.loginDeviceID()
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +125,7 @@ func (h *AppHandler) handleLoginWithCode(ctx context.Context, request mcp.CallTo
 	}
 
 	trimmedPhone := strings.TrimSpace(phone)
-	deviceID, err := h.defaultDeviceID()
+	deviceID, err := h.loginDeviceID()
 	if err != nil {
 		return nil, err
 	}
@@ -192,13 +194,25 @@ func (h *AppHandler) handleReconnect(ctx context.Context, _ mcp.CallToolRequest)
 	return mcp.NewToolResultText(fmt.Sprintf("Reconnect initiated for %s", deviceID)), nil
 }
 
+var errNoDevices = errors.New("no devices registered")
+
+// loginDeviceID makes up an ID when no device is listed, since no MCP tool creates one. The login adds
+// the device to the list, so the next call finds it.
+func (h *AppHandler) loginDeviceID() (string, error) {
+	deviceID, err := h.defaultDeviceID()
+	if errors.Is(err, errNoDevices) {
+		return fiberUtils.UUIDv4(), nil
+	}
+	return deviceID, err
+}
+
 func (h *AppHandler) defaultDeviceID() (string, error) {
 	devices, err := h.appService.FetchDevices(context.Background())
 	if err != nil {
 		return "", err
 	}
 	if len(devices) == 0 {
-		return "", fmt.Errorf("no devices registered")
+		return "", errNoDevices
 	}
 	return devices[0].Device, nil
 }
