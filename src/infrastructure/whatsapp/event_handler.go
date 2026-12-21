@@ -48,6 +48,8 @@ func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
 		handleLoggedOut(ctx, instance)
 	case *events.Connected, *events.PushNameSetting:
 		handleConnectionEvents(ctx, client, instance)
+	case *events.ManualLoginReconnect:
+		handleReconnectRequest(instance)
 	case *events.StreamReplaced:
 		handleStreamReplaced(ctx)
 	case *events.Message:
@@ -228,6 +230,23 @@ func hasDeviceRecord(repo domainChatStorage.IChatStorageRepository, deviceID str
 		log.Warnf("Failed to read device record for %s: %v", deviceID, err)
 	}
 	return record != nil
+}
+
+// handleReconnectRequest dials again after WhatsApp asks for it with stream error 515, which it does
+// right after a pairing. whatsmeow's own answer, which newClient turns off, gives up when its one dial fails.
+func handleReconnectRequest(instance *DeviceInstance) {
+	client := instance.GetClient()
+	if client == nil {
+		return
+	}
+	logrus.Infof("[RECONNECT][%s] WhatsApp asked for a new connection", instance.ID())
+	// Disconnect waits for the node handler that sent this event.
+	go func() {
+		client.Disconnect()
+		if err := ConnectAndKeepTrying(client); err != nil {
+			logrus.Errorf("[RECONNECT][%s] Reconnect failed, trying again until it connects: %v", instance.ID(), err)
+		}
+	}()
 }
 
 func handleStreamReplaced(_ context.Context) {

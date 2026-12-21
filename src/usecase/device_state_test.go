@@ -353,13 +353,15 @@ func (l *whatsAppLink) drop(t *testing.T) {
 	}
 }
 
-// acceptLogin sends the <success> stanza with which WhatsApp accepts the session.
-func (l *whatsAppLink) acceptLogin(t *testing.T) {
+// acceptLogin sends the <success> stanza with which WhatsApp accepts the session. The function it
+// returns sends more stanzas on that connection.
+func (l *whatsAppLink) acceptLogin(t *testing.T) (send func(waBinary.Node) error) {
 	t.Helper()
-	send := receive(t, l.sessions, "the server to finish the handshake")
+	send = receive(t, l.sessions, "the server to finish the handshake")
 	if err := send(waBinary.Node{Tag: "success"}); err != nil {
 		t.Fatalf("accept login: %v", err)
 	}
+	return send
 }
 
 // checkpoint stops whoever passes it from hold until release.

@@ -101,11 +101,7 @@ func InitWaCLI(ctx context.Context, storeContainer, keysStoreContainer *sqlstore
 		instanceID = device.ID.String()
 	}
 
-	// Create and configure the client with filtered logging to avoid noisy reconnection EOF errors
-	baseLogger := waLog.Stdout("Client", config.WhatsappLogLevel, true)
-	client := whatsmeow.NewClient(device, newFilteredLogger(baseLogger))
-	client.EnableAutoReconnect = true
-	client.AutoTrustIdentity = true
+	client := newClient(device, "Client")
 
 	// Configure proxy if specified
 	if config.WhatsappProxyURL != "" {
