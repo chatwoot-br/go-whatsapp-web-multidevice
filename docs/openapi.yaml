@@ -88,7 +88,7 @@ paths:
       operationId: appLogout
       tags:
         - app
-      summary: Log out and delete the saved session
+      summary: Log out and delete the saved session, chats and messages
       description: |
         Same as `POST /devices/{device_id}/logout`, for the device in the `X-Device-Id` header.
       parameters:
