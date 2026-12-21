@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **devices: with `DB_KEYS_URI`, a number unlinked on the phone works again after it is paired and the gateway restarts.** The logout left the number's keys in that database, and at the next start those old keys kept the new session out. Every message the number sent then failed with `FOREIGN KEY constraint failed`, and the messages it received never appeared. The logout now deletes the keys of the unlinked session, and the gateway prepares the database for the new one. A number already in this state recovers at the next start, without pairing it again; the old keys are deleted when it is next unlinked or logged out. Installs that leave `DB_KEYS_URI` empty were not affected.
+
 ## [v8.9.0+7] - 2026-12-21
 
 ### Fixed

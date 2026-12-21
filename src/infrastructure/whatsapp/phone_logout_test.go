@@ -49,7 +49,7 @@ func TestPhoneLogoutDeletesOnlyItsNumber(t *testing.T) {
 			savePairedDevice(t, sessions, chats, number)
 			storeConversation(t, chats, number)
 		}
-		_, client := startGateway(t, sessions, chats, unlinkedNumber)
+		_, client := startGateway(t, sessions, nil, chats, unlinkedNumber)
 
 		unlinkOnPhone(t, client)
 
@@ -64,7 +64,7 @@ func TestPhoneLogoutLeavesDeviceList(t *testing.T) {
 	t.Run("device paired in this run", func(t *testing.T) {
 		sessions, chats := newStores(t)
 		savePairedDevice(t, sessions, chats, otherNumber)
-		manager, _ := startGateway(t, sessions, chats, otherNumber)
+		manager, _ := startGateway(t, sessions, nil, chats, otherNumber)
 		client := pairDevice(t, manager, unlinkedNumber, unlinkedNumber, 1)
 
 		requireUnlinkedLeavesList(t, sessions, chats, manager, client)
@@ -74,7 +74,7 @@ func TestPhoneLogoutLeavesDeviceList(t *testing.T) {
 		sessions, chats := newStores(t)
 		savePairedDevice(t, sessions, chats, unlinkedNumber)
 		savePairedDevice(t, sessions, chats, otherNumber)
-		manager, client := startGateway(t, sessions, chats, unlinkedNumber)
+		manager, client := startGateway(t, sessions, nil, chats, unlinkedNumber)
 
 		requireUnlinkedLeavesList(t, sessions, chats, manager, client)
 	})
@@ -106,7 +106,7 @@ func TestPhoneLogoutKeepsNumberLinkedOnAnotherDevice(t *testing.T) {
 	t.Run("old device restored at start", func(t *testing.T) {
 		sessions, chats := newStores(t)
 		savePairedDevice(t, sessions, chats, unlinkedNumber)
-		manager, oldClient := startGateway(t, sessions, chats, unlinkedNumber)
+		manager, oldClient := startGateway(t, sessions, nil, chats, unlinkedNumber)
 		newClient := pairDevice(t, manager, "loja-nova", unlinkedNumber, 2)
 
 		requireKeptUntilLast(t, chats, oldClient, newClient)
@@ -166,12 +166,12 @@ func savePairedDevice(t *testing.T, sessions *sqlstore.Container, chats domainCh
 
 // startGateway restores the saved devices and returns the client of the first saved session, which the
 // gateway builds by another path than the rest.
-func startGateway(t *testing.T, sessions *sqlstore.Container, chats domainChatStorage.IChatStorageRepository, first string) (*whatsapp.DeviceManager, *whatsmeow.Client) {
+func startGateway(t *testing.T, sessions, keys *sqlstore.Container, chats domainChatStorage.IChatStorageRepository, first string) (*whatsapp.DeviceManager, *whatsmeow.Client) {
 	t.Helper()
 	ctx := context.Background()
 	whatsapp.ResetGlobalState()
 	t.Cleanup(whatsapp.ResetGlobalState)
-	client := whatsapp.InitWaCLI(ctx, sessions, nil, chats)
+	client := whatsapp.InitWaCLI(ctx, sessions, keys, chats)
 	if id := client.Store.ID; id == nil || id.User != first {
 		t.Fatalf("the gateway starts with the client of %v, want %s", id, first)
 	}
@@ -189,10 +189,8 @@ func requireUnlinkedLeavesList(t *testing.T, sessions *sqlstore.Container, chats
 	unlinkOnPhone(t, client)
 	requireListed(t, "after the logout", manager, otherNumber)
 
-	if err := client.Store.Delete(context.Background()); err != nil {
-		t.Fatalf("delete the session as whatsmeow does after a logout: %v", err)
-	}
-	restarted, _ := startGateway(t, sessions, chats, otherNumber)
+	deleteSession(t, client)
+	restarted, _ := startGateway(t, sessions, nil, chats, otherNumber)
 	requireListed(t, "after a restart", restarted, otherNumber)
 }
 
@@ -222,6 +220,15 @@ func pairDevice(t *testing.T, manager *whatsapp.DeviceManager, deviceID, number 
 	setSession(t, client.Store, number, linkedDevice)
 	client.DangerousInternals().DispatchEvent(&events.Connected{})
 	return client
+}
+
+// deleteSession deletes a session as whatsmeow does while it announces the logout. The gateway can handle the
+// logout before or after it.
+func deleteSession(t *testing.T, client *whatsmeow.Client) {
+	t.Helper()
+	if err := client.Store.Delete(context.Background()); err != nil {
+		t.Fatalf("delete session: %v", err)
+	}
 }
 
 // unlinkOnPhone sends the event alone. whatsmeow announces a logout before it deletes the session, so

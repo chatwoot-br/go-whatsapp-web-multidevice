@@ -149,8 +149,9 @@ func (m *DeviceManager) RemoveDevice(id string) {
 	}
 }
 
-// forgetUnlinked removes a device that was unlinked on the phone, with the chat data of its number. The
-// data stays while another device has the same number linked, since both store it under that number.
+// forgetUnlinked removes a device that was unlinked on the phone, with its keys and the chat data of its
+// number. The data stays while another device has the same number linked, since both store it under that
+// number.
 func (m *DeviceManager) forgetUnlinked(instance *DeviceInstance) {
 	// Leaving the list comes before the check: of two devices unlinked together, the last one to leave
 	// finds no other and deletes the data. Their sessions cannot tell, since whatsmeow announces a
@@ -158,7 +159,11 @@ func (m *DeviceManager) forgetUnlinked(instance *DeviceInstance) {
 	m.removeDevicesOf(instance.GetClient())
 
 	number, storage := instance.JID(), instance.GetChatStorage()
-	if number == "" || storage == nil {
+	if number == "" {
+		return
+	}
+	m.deleteUnlinkedKeys(number, sessionOf(instance))
+	if storage == nil {
 		return
 	}
 	if m.linkedOnListedDevice(number) {
@@ -170,6 +175,34 @@ func (m *DeviceManager) forgetUnlinked(instance *DeviceInstance) {
 		return
 	}
 	logrus.Infof("[REMOTE_LOGOUT] Deleted the chat data of %s", number)
+}
+
+// deleteUnlinkedKeys deletes from the separate keys store what whatsmeow leaves there, since it deletes an
+// unlinked session from the main store alone. The keys of the number's other linked sessions stay.
+//
+// The caller reads session before this reads the main store: whatsmeow may be deleting it meanwhile, and
+// clears its ID only once the row is gone.
+func (m *DeviceManager) deleteUnlinkedKeys(number, session string) {
+	if m.keys == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), purgeTimeout)
+	defer cancel()
+	saved, err := m.store.GetAllDevices(ctx)
+	if err != nil {
+		logrus.Errorf("[REMOTE_LOGOUT] Kept the keys of %s, since the linked sessions could not be read: %v", number, err)
+		return
+	}
+	linked := make(map[string]bool)
+	for _, device := range saved {
+		linked[device.ID.String()] = device.ID.String() != session
+	}
+	var deleted domainDevice.LogoutResult
+	if err := deleteSavedSessions(ctx, []*sqlstore.Container{m.keys}, number, linked, &deleted); err != nil {
+		logrus.Errorf("[REMOTE_LOGOUT] Failed to delete the keys of %s: %v", number, err)
+		return
+	}
+	logrus.Infof("[REMOTE_LOGOUT] Deleted the keys of %v", deleted.DeletedLocally)
 }
 
 // removeDevicesOf finds devices by client because, after a restart, the first client's events reach an
@@ -256,7 +289,7 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) (domai
 		if session != "" {
 			result.DeletedLocally = append(result.DeletedLocally, session)
 		}
-		err = m.deleteSavedSessions(ctx, number, m.sessionsInUse(instance), &result)
+		err = deleteSavedSessions(ctx, []*sqlstore.Container{m.store, m.keys}, number, m.sessionsInUse(instance), &result)
 	}
 	if len(result.DeletedLocally) > len(result.RevokedOnWhatsApp) {
 		result.WhatsAppError = revokeErr.Error()
@@ -293,8 +326,11 @@ func sessionOf(instance *DeviceInstance) string {
 	if instance == nil {
 		return ""
 	}
-	if client := instance.GetClient(); client != nil && client.Store != nil && client.Store.ID != nil {
-		return client.Store.ID.String()
+	if client := instance.GetClient(); client != nil && client.Store != nil {
+		// Read once: whatsmeow clears the ID when it deletes a session.
+		if id := client.Store.ID; id != nil {
+			return id.String()
+		}
 	}
 	return ""
 }
@@ -358,14 +394,14 @@ func endSession(ctx context.Context, client *whatsmeow.Client) error {
 	return nil
 }
 
-// deleteSavedSessions deletes every session saved for a number, and the keys that go with it, from both
-// stores. An older session of the same number would otherwise bring the slot back at the next start.
-func (m *DeviceManager) deleteSavedSessions(ctx context.Context, number string, keep map[string]bool, result *domainDevice.LogoutResult) error {
+// deleteSavedSessions deletes every session saved for a number, and the keys that go with it, from the given
+// stores. An older session left in the main store would bring the slot back at the next start.
+func deleteSavedSessions(ctx context.Context, stores []*sqlstore.Container, number string, keep map[string]bool, result *domainDevice.LogoutResult) error {
 	if number == "" {
 		return nil
 	}
 	var errs error
-	for _, container := range []*sqlstore.Container{m.store, m.keys} {
+	for _, container := range stores {
 		if container == nil {
 			continue
 		}
