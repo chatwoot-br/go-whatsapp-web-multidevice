@@ -3637,10 +3637,8 @@ components:
           properties:
             verified_name:
               type: string
-              description: >-
-                Go string representation of whatsmeow's VerifiedName structure,
-                or an empty string when absent. Its fields and formatting can
-                change with library updates; treat it as an opaque string.
+              description: The name in the WhatsApp Business certificate, or an empty string when the number has none.
+              example: Padaria Exemplo Ltda
             status:
               type: string
               example: Hello World

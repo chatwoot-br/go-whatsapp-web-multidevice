@@ -55,7 +55,7 @@ func newClient(session *store.Device, logName string) *whatsmeow.Client {
 //
 // Use it to dial a paired client after Disconnect, which ends the retries that a drop had started:
 // Connect alone would leave the device offline after an outage. Client.InitialAutoReconnect does
-// not replace it, because it gives up on failed handshakes and reports a failed dial as a success.
+// not replace it, because it gives up on some failed handshakes and reports a failed dial as a success.
 func ConnectAndKeepTrying(client *whatsmeow.Client) error {
 	err := client.Connect()
 	if err != nil {
