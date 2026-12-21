@@ -8,6 +8,7 @@ import (
 	"crypto/hkdf"
 	"crypto/sha256"
 	"crypto/tls"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -159,13 +160,33 @@ func newPairedDevice(t *testing.T) (client *whatsmeow.Client, devices domainDevi
 
 func newPairedManager(t *testing.T) (client *whatsmeow.Client, manager *whatsapp.DeviceManager, logins <-chan context.Context) {
 	t.Helper()
+	_, container := newSavedSession(t)
+	manager = whatsapp.NewDeviceManager(container, nil, nil)
+	instance, err := manager.EnsureClient(context.Background(), testDeviceID)
+	if err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	client = instance.GetClient()
+	t.Cleanup(client.Disconnect)
+	accepted := make(chan context.Context, 1)
+	client.Store.PreKeys = stopAfterLogin{client.Store.PreKeys, accepted}
+	return client, manager, accepted
+}
+
+// newSavedSession returns the database with a paired session, and whatsmeow's store on top of it.
+func newSavedSession(t *testing.T) (*sql.DB, *sqlstore.Container) {
+	t.Helper()
 	ctx := context.Background()
 	uri := sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "whatsmeow.db"), true, true)
-	container, err := sqlstore.New(ctx, sqlite.DriverName, uri, nil)
+	db, err := sql.Open(sqlite.DriverName, uri)
 	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	container := sqlstore.NewWithDB(db, sqlite.DriverName, nil)
+	t.Cleanup(func() { _ = container.Close() })
+	if err := container.Upgrade(ctx); err != nil {
 		t.Fatalf("create sqlstore: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Close() })
 
 	jid, err := types.ParseJID(testDeviceID)
 	if err != nil {
@@ -182,17 +203,7 @@ func newPairedManager(t *testing.T) (client *whatsmeow.Client, manager *whatsapp
 	if err := session.Save(ctx); err != nil {
 		t.Fatalf("save session: %v", err)
 	}
-
-	manager = whatsapp.NewDeviceManager(container, nil, nil)
-	instance, err := manager.EnsureClient(ctx, testDeviceID)
-	if err != nil {
-		t.Fatalf("create client: %v", err)
-	}
-	client = instance.GetClient()
-	t.Cleanup(client.Disconnect)
-	accepted := make(chan context.Context, 1)
-	client.Store.PreKeys = stopAfterLogin{client.Store.PreKeys, accepted}
-	return client, manager, accepted
+	return db, container
 }
 
 // stopAfterLogin passes on the context of every accepted login, which is tied to the connection it
@@ -256,6 +267,8 @@ type whatsAppLink struct {
 	refusals               atomic.Int32 // how many of the next connections get HTTP 503, as in an outage
 	// answer replies to a client's request. Without a reply, the client keeps waiting.
 	answer func(request *waBinary.Node) (reply waBinary.Node, ok bool)
+	// abandoned receives each connection that the client ends before logging in. Without it, one fails the test.
+	abandoned chan error
 
 	mu   sync.Mutex
 	conn net.Conn
@@ -286,6 +299,10 @@ func newWhatsAppLink(t *testing.T) *whatsAppLink {
 		})
 		send, open, err := link.answerHandshake(conn, serverKey, certificate)
 		if err != nil {
+			if link.abandoned != nil {
+				link.abandoned <- err
+				return
+			}
 			t.Errorf("stand-in handshake: %v", err)
 			return
 		}
