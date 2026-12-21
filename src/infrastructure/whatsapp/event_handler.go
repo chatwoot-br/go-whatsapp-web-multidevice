@@ -184,9 +184,10 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 	if instance != nil {
 		instance.RefreshIdentity()
 
-		// Persist updated JID/DisplayName to database after successful connection
-		// Skip if instance.ID looks like a JID (auto-created device) to avoid recreating deleted duplicates
-		if repo := instance.GetChatStorage(); repo != nil && !strings.Contains(instance.ID(), "@") {
+		// Persist updated JID/DisplayName to database after successful connection.
+		// An instance named by a JID is saved only over the record of a device: InitWaCLI also makes one for
+		// the first session, and saving that would list the session twice.
+		if repo := instance.GetChatStorage(); repo != nil && (!strings.Contains(instance.ID(), "@") || hasDeviceRecord(repo, instance.ID())) {
 			jid := instance.JID()
 			displayName := instance.DisplayName()
 			if jid != "" {
@@ -219,6 +220,14 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 	// Send configured presence when connecting and when the pushname is changed.
 	// This makes sure that outgoing messages always have the right pushname.
 	sendConfiguredPresence(context.Background(), client)
+}
+
+func hasDeviceRecord(repo domainChatStorage.IChatStorageRepository, deviceID string) bool {
+	record, err := repo.GetDeviceRecord(deviceID)
+	if err != nil {
+		log.Warnf("Failed to read device record for %s: %v", deviceID, err)
+	}
+	return record != nil
 }
 
 func handleStreamReplaced(_ context.Context) {
