@@ -98,13 +98,12 @@ export default {
             try {
                 this.isDeleting = true;
                 
-                // Logout first (fire and forget), then delete
-                window.http.get(`/app/logout`, {
+                // The logout finds the saved session through the slot and then removes the slot itself, so
+                // a DELETE sent alongside it could leave the session behind.
+                const response = await window.http.get(`/app/logout`, {
                     headers: { 'X-Device-Id': encodeURIComponent(deviceId) }
-                }).catch(() => {});
-                
-                await window.http.delete(`/devices/${encodeURIComponent(deviceId)}`);
-                showSuccessInfo(`Device ${deviceId} deleted successfully`);
+                });
+                showLogoutResult(response.data);
                 $('#deleteDeviceModal').modal('hide');
                 
                 if (this.selectedDeviceId === deviceId) {

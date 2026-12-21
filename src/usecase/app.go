@@ -10,6 +10,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainApp "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/app"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	pkgError "github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/error"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
@@ -159,15 +160,17 @@ func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, p
 	return loginCode, nil
 }
 
-func (service *serviceApp) Logout(ctx context.Context, deviceID string) error {
+func (service *serviceApp) Logout(ctx context.Context, deviceID string) (response domainDevice.LogoutResult, err error) {
 	if service.deviceManager == nil {
-		return fmt.Errorf("device manager not initialized")
+		return response, fmt.Errorf("device manager not initialized")
 	}
 
-	if err := service.deviceManager.PurgeDevice(ctx, deviceID); err != nil {
-		logrus.WithError(err).Warnf("[LOGOUT][%s] purge completed with warnings", deviceID)
-		return err
+	response, err = service.deviceManager.PurgeDevice(ctx, deviceID)
+	if err != nil {
+		logrus.WithError(err).Warnf("[LOGOUT][%s] purge failed", deviceID)
+		return response, err
 	}
+	response.Message = logoutMessage(response)
 
 	// Broadcast device removal so UI can refresh without manual polling
 	var devices []domainApp.DevicesResponse
@@ -179,14 +182,14 @@ func (service *serviceApp) Logout(ctx context.Context, deviceID string) error {
 
 	websocket.Broadcast <- websocket.BroadcastMessage{
 		Code:    "DEVICE_REMOVED",
-		Message: fmt.Sprintf("Device %s logged out and removed", deviceID),
+		Message: fmt.Sprintf("Device %s removed from this server", deviceID),
 		Result: map[string]any{
 			"device_id": deviceID,
 			"devices":   devices,
 		},
 	}
 
-	return nil
+	return response, nil
 }
 
 func (service *serviceApp) Reconnect(_ context.Context, deviceID string) (err error) {

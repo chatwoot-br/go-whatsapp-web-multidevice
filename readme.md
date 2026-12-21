@@ -361,7 +361,7 @@ protocol. Below is the complete list of available tools:
 - `whatsapp_connection_status` - Check whether the WhatsApp client is connected and logged in
 - `whatsapp_login_qr` - Initiate QR code based login flow with image output
 - `whatsapp_login_with_code` - Generate pairing code for multi-device login using phone number
-- `whatsapp_logout` - Sign out the current WhatsApp session
+- `whatsapp_logout` - Sign out the current WhatsApp session, delete it from this server and report which of the two happened
 - `whatsapp_reconnect` - Attempt to reconnect to WhatsApp using stored session
 
 ##### **💬 Messaging & Communication**

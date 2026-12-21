@@ -3,8 +3,7 @@ export default {
     methods: {
         async handleSubmit() {
             try {
-                await this.submitApi()
-                showSuccessInfo("Logout success")
+                showLogoutResult(await this.submitApi())
 
                 // fetch devices
                 this.$emit('reload-devices')
@@ -15,7 +14,8 @@ export default {
 
         async submitApi() {
             try {
-                await http.get(`app/logout`)
+                const response = await http.get(`app/logout`)
+                return response.data
             } catch (error) {
                 if (error.response) {
                     throw Error(error.response.data.message)

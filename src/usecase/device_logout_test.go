@@ -1,0 +1,144 @@
+package usecase
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
+)
+
+// Intent: the logout answer names what WhatsApp revoked apart from what this server deleted, and claims
+// a revocation only when WhatsApp confirmed it.
+func TestLogoutNamesWhatWhatsAppRevoked(t *testing.T) {
+	t.Run("WhatsApp confirms", func(t *testing.T) {
+		link := newWhatsAppLink(t)
+		var asked []string
+		link.answer = func(request *waBinary.Node) (waBinary.Node, bool) {
+			asked = append(asked, removedDevice(request))
+			return confirmation(request), true
+		}
+		_, devices := newLoggedInDevice(t, link)
+		broadcasts := receiveBroadcast(t)
+
+		result, err := devices.LogoutDevice(context.Background(), testDeviceID)
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{testDeviceID}, asked)
+		assert.Equal(t, domainDevice.LogoutResult{
+			DeviceID:          testDeviceID,
+			RevokedOnWhatsApp: []string{testDeviceID},
+			DeletedLocally:    []string{testDeviceID},
+			Message:           "Logged out on WhatsApp and session deleted from this server.",
+		}, result)
+		assert.Equal(t, "DEVICE_REMOVED", receive(t, broadcasts, "the removal to be broadcast").Code)
+	})
+
+	t.Run("WhatsApp never answers", func(t *testing.T) {
+		link := newWhatsAppLink(t)
+		// The gateway gives a request 45 seconds. Ending it when WhatsApp has the logout is the same
+		// from there on, without the wait.
+		request, expire := context.WithCancel(context.Background())
+		link.answer = func(*waBinary.Node) (waBinary.Node, bool) {
+			expire()
+			return waBinary.Node{}, false
+		}
+		_, devices := newLoggedInDevice(t, link)
+		receiveBroadcast(t)
+
+		result, err := devices.LogoutDevice(request, testDeviceID)
+
+		require.NoError(t, err)
+		assert.Empty(t, result.RevokedOnWhatsApp)
+		assert.Equal(t, []string{testDeviceID}, result.DeletedLocally)
+		assert.Equal(t, "error sending logout request: context canceled", result.WhatsAppError)
+	})
+
+	t.Run("WhatsApp confirms and the database refuses", func(t *testing.T) {
+		link := newWhatsAppLink(t)
+		link.answer = func(request *waBinary.Node) (waBinary.Node, bool) { return confirmation(request), true }
+		client, devices := newLoggedInDevice(t, link)
+		client.Store.Container = readOnlyContainer{client.Store.Container}
+
+		result, err := devices.LogoutDevice(context.Background(), testDeviceID)
+
+		require.ErrorContains(t, err, "revoked on WhatsApp: true")
+		assert.Equal(t, []string{testDeviceID}, result.RevokedOnWhatsApp)
+		assert.Empty(t, result.DeletedLocally)
+	})
+}
+
+// Intent, from the bug this fixes: whatsmeow's own logout waits for a redial in progress, so one that
+// WhatsApp accepts and never answers must not keep the session from being deleted.
+func TestLogoutDoesNotWaitForStuckRedial(t *testing.T) {
+	link := newWhatsAppLink(t)
+	_, devices := newLoggedInDevice(t, link)
+	release := link.dial.hold(t)
+	link.drop(t)
+	receive(t, link.dial.reached, "the client to redial after the drop")
+	receiveBroadcast(t)
+
+	answers := make(chan domainDevice.LogoutResult, 1)
+	go func() {
+		result, err := devices.LogoutDevice(context.Background(), testDeviceID)
+		assert.NoError(t, err)
+		answers <- result
+	}()
+
+	result := receive(t, answers, "the logout to answer")
+	assert.Equal(t, []string{testDeviceID}, result.DeletedLocally)
+	assert.Equal(t, "websocket not connected", result.WhatsAppError)
+	release()
+}
+
+func newLoggedInDevice(t *testing.T, link *whatsAppLink) (*whatsmeow.Client, domainDevice.IDeviceUsecase) {
+	t.Helper()
+	client, devices, logins := newPairedDevice(t)
+	require.NoError(t, client.Connect())
+	link.acceptLogin(t)
+	receive(t, logins, "the client to see its login accepted")
+	return client, devices
+}
+
+// confirmation is WhatsApp's answer to a logout request it carried out.
+func confirmation(request *waBinary.Node) waBinary.Node {
+	return waBinary.Node{Tag: "iq", Attrs: waBinary.Attrs{
+		"id": request.Attrs["id"], "from": types.ServerJID, "type": "result",
+	}}
+}
+
+// readOnlyContainer refuses to delete a session, as SQLite does on a disk mounted read-only.
+type readOnlyContainer struct{ store.DeviceContainer }
+
+func (readOnlyContainer) DeleteDevice(context.Context, *store.Device) error {
+	return errors.New("attempt to write a readonly database")
+}
+
+// removedDevice returns the linked device a logout request asks WhatsApp to remove.
+func removedDevice(request *waBinary.Node) string {
+	removal := request.GetChildByTag("remove-companion-device")
+	return removal.AttrGetter().JID("jid").String()
+}
+
+// receiveBroadcast stands in for the hub, which a logout waits for: it takes the next message.
+func receiveBroadcast(t *testing.T) <-chan websocket.BroadcastMessage {
+	t.Helper()
+	received := make(chan websocket.BroadcastMessage, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		select {
+		case message := <-websocket.Broadcast:
+			received <- message
+		case <-done:
+		}
+	}()
+	return received
+}

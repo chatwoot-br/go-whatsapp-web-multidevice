@@ -11,6 +11,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	fiberUtils "github.com/gofiber/fiber/v2/utils"
 	"github.com/sirupsen/logrus"
@@ -188,78 +189,167 @@ func (m *DeviceManager) linkedByAnotherClient(number string, except *whatsmeow.C
 	return false
 }
 
-// PurgeDevice cleanly logs out a device, removes its persisted records (store/keys),
-// deletes its chatstorage data, and removes it from the in-memory registry.
-func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error {
+const (
+	// disconnectWait covers the five seconds whatsmeow gives running handlers. Past it, Disconnect is
+	// waiting for a redial, which has no time limit when WhatsApp accepts it and never answers.
+	disconnectWait = 6 * time.Second
+	purgeTimeout   = 30 * time.Second
+)
+
+// PurgeDevice logs a slot out. WhatsApp unlinks the device when it can be reached, and in any case this
+// server deletes the sessions and keys saved for the slot's number, the chat data stored under the slot's
+// ID and the slot itself.
+// A slot whose session could not be deleted stays listed: the next start would bring it back, and only
+// a listed slot can be logged out again.
+func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) (domainDevice.LogoutResult, error) {
+	result := domainDevice.LogoutResult{DeviceID: deviceID, RevokedOnWhatsApp: []string{}, DeletedLocally: []string{}}
 	if deviceID == "" {
-		return fmt.Errorf("device id is required")
+		return result, fmt.Errorf("device id is required")
 	}
 
-	var firstErr error
-	recordErr := func(err error) {
-		if err != nil {
-			firstErr = errors.Join(firstErr, err)
+	instance, _ := m.GetDevice(deviceID)
+	number := pairedNumber(deviceID, instance)
+	var client *whatsmeow.Client
+	if instance != nil {
+		client = instance.GetClient()
+	}
+	session := ""
+	if client != nil && client.Store != nil && client.Store.ID != nil {
+		session = client.Store.ID.String()
+	}
+
+	revokeErr := whatsmeow.ErrNotConnected
+	// Logout waits for a redial in progress, however long it takes. ConnectionState does not.
+	if connected, _ := client.ConnectionState(); connected {
+		revokeErr = client.Logout(ctx)
+	}
+	if revokedOnWhatsApp(revokeErr) {
+		if session != "" {
+			result.RevokedOnWhatsApp = append(result.RevokedOnWhatsApp, session)
 		}
+		// Whatever else is deleted below is an older session, which has no client to log it out.
+		revokeErr = whatsmeow.ErrNotConnected
 	}
 
-	// Attempt logout/disconnect if a client exists
-	if inst, ok := m.GetDevice(deviceID); ok && inst != nil {
-		if cli := inst.GetClient(); cli != nil {
-			if err := cli.Logout(ctx); err != nil {
-				logrus.WithError(err).Warnf("[DEVICE_MANAGER] logout failed for device %s", deviceID)
-				recordErr(err)
-			}
-			cli.Disconnect()
+	// An unanswered logout request can use up the caller's whole deadline.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), purgeTimeout)
+	defer cancel()
+	err := endSession(ctx, client)
+	if err == nil {
+		if session != "" {
+			result.DeletedLocally = append(result.DeletedLocally, session)
 		}
+		err = m.deleteSavedSessions(ctx, number, m.sessionsInUse(instance), &result)
+	}
+	if len(result.DeletedLocally) > len(result.RevokedOnWhatsApp) {
+		result.WhatsAppError = revokeErr.Error()
+		logrus.WithError(revokeErr).Warnf("[DEVICE_MANAGER] WhatsApp did not confirm the logout of device %s", deviceID)
+	}
+	if err != nil {
+		return result, fmt.Errorf("device %s stays listed, since its session could not be deleted from this server (revoked on WhatsApp: %t): %w",
+			deviceID, len(result.RevokedOnWhatsApp) > 0, err)
 	}
 
-	// Delete chatstorage data for this device
 	if m.storage != nil {
-		if err := m.storage.DeleteDeviceData(deviceID); err != nil {
-			logrus.WithError(err).Warnf("[DEVICE_MANAGER] failed to delete chatstorage for device %s", deviceID)
-			recordErr(err)
+		if err = m.storage.DeleteDeviceData(deviceID); err != nil {
+			err = fmt.Errorf("the session of device %s was deleted from this server, but its chat data was not: %w", deviceID, err)
 		}
 	}
-
-	// Remove device records from primary store
-	if m.store != nil {
-		if devices, err := m.store.GetAllDevices(ctx); err != nil {
-			logrus.WithError(err).Warn("[DEVICE_MANAGER] failed to enumerate devices for purge")
-			recordErr(err)
-		} else {
-			for _, dev := range devices {
-				if dev != nil && dev.ID != nil && dev.ID.String() == deviceID {
-					if err := m.store.DeleteDevice(ctx, dev); err != nil {
-						logrus.WithError(err).Warnf("[DEVICE_MANAGER] failed to delete device %s from store", deviceID)
-						recordErr(err)
-					}
-					break
-				}
-			}
-		}
-	}
-
-	// Remove device records from keys store if separate
-	if m.keys != nil && m.keys != m.store {
-		if devices, err := m.keys.GetAllDevices(ctx); err != nil {
-			logrus.WithError(err).Warn("[DEVICE_MANAGER] failed to enumerate keys devices for purge")
-			recordErr(err)
-		} else {
-			for _, dev := range devices {
-				if dev != nil && dev.ID != nil && dev.ID.String() == deviceID {
-					if err := m.keys.DeleteDevice(ctx, dev); err != nil {
-						logrus.WithError(err).Warnf("[DEVICE_MANAGER] failed to delete device %s from keys store", deviceID)
-						recordErr(err)
-					}
-					break
-				}
-			}
-		}
-	}
-
-	// Remove from registry last
 	m.RemoveDevice(deviceID)
-	return firstErr
+	return result, err
+}
+
+// pairedNumber returns the JID a slot is paired with, without the linked device's suffix. Slots can be
+// named freely, so their ID only counts when it is itself a JID.
+func pairedNumber(deviceID string, instance *DeviceInstance) string {
+	if instance != nil {
+		instance.RefreshIdentity()
+		if jid := instance.JID(); jid != "" {
+			return jid
+		}
+	}
+	// ParseJID reads bare digits as a server name.
+	if jid, err := types.ParseJID(deviceID); err == nil && jid.User != "" {
+		return jid.ToNonAD().String()
+	}
+	return ""
+}
+
+// revokedOnWhatsApp tells whether WhatsApp confirmed a logout. whatsmeow deletes the session only after
+// that, and marks a failure to do so with nothing but this prefix.
+func revokedOnWhatsApp(logoutErr error) bool {
+	return logoutErr == nil || strings.HasPrefix(logoutErr.Error(), "error deleting data from store")
+}
+
+// sessionsInUse lists the sessions that belong to the clients of other slots, since two slots can be
+// paired with the same number.
+func (m *DeviceManager) sessionsInUse(except *DeviceInstance) map[string]bool {
+	inUse := make(map[string]bool)
+	for _, instance := range m.ListDevices() {
+		if instance == except {
+			continue
+		}
+		if client := instance.GetClient(); client != nil && client.Store != nil && client.Store.ID != nil {
+			inUse[client.Store.ID.String()] = true
+		}
+	}
+	return inUse
+}
+
+// endSession stops a client and deletes its session. The client holds a copy, which it would use to log
+// in and save itself again if only the stored rows were deleted.
+func endSession(ctx context.Context, client *whatsmeow.Client) error {
+	if client == nil {
+		return nil
+	}
+	disconnected := make(chan struct{})
+	go func() {
+		client.Disconnect()
+		close(disconnected)
+	}()
+	select {
+	case <-disconnected:
+	case <-time.After(disconnectWait):
+	}
+	if client.Store != nil && client.Store.ID != nil {
+		if err := client.Store.Delete(ctx); err != nil {
+			return err
+		}
+	}
+	// A redial that had already passed whatsmeow's check for a deleted session can still connect.
+	go client.Disconnect()
+	return nil
+}
+
+// deleteSavedSessions deletes every session saved for a number, and the keys that go with it, from both
+// stores. An older session of the same number would otherwise bring the slot back at the next start.
+func (m *DeviceManager) deleteSavedSessions(ctx context.Context, number string, keep map[string]bool, result *domainDevice.LogoutResult) error {
+	if number == "" {
+		return nil
+	}
+	var errs error
+	for _, container := range []*sqlstore.Container{m.store, m.keys} {
+		if container == nil {
+			continue
+		}
+		devices, err := container.GetAllDevices(ctx)
+		if err != nil {
+			errs = errors.Join(errs, err)
+			continue
+		}
+		for _, device := range devices {
+			if device.ID == nil || device.ID.ToNonAD().String() != number || keep[device.ID.String()] {
+				continue
+			}
+			session := device.ID.String()
+			if err := container.DeleteDevice(ctx, device); err != nil {
+				errs = errors.Join(errs, err)
+			} else if !slices.Contains(result.DeletedLocally, session) {
+				result.DeletedLocally = append(result.DeletedLocally, session)
+			}
+		}
+	}
+	return errs
 }
 
 // CreateDevice registers a new device placeholder so routes can be scoped strictly by device_id.

@@ -73,14 +73,14 @@ func (handler *App) Logout(c *fiber.Ctx) error {
 		return err
 	}
 
-	err = handler.Service.Logout(c.UserContext(), device.ID())
+	response, err := handler.Service.Logout(c.UserContext(), device.ID())
 	utils.PanicIfNeeded(err)
 
 	return c.JSON(utils.ResponseData{
 		Status:  200,
 		Code:    "SUCCESS",
-		Message: "Success logout",
-		Results: map[string]any{"device_id": device.ID()},
+		Message: response.Message,
+		Results: response,
 	})
 }
 
