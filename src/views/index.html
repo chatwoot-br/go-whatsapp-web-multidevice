@@ -346,7 +346,8 @@
                 if (this.$refs.deviceManager) {
                     this.$refs.deviceManager.refresh();
                 }
-                if (this.app_ws) {
+                // Sending while the socket still connects throws, and onopen asks for the devices anyway.
+                if (this.app_ws?.readyState === WebSocket.OPEN) {
                     this.app_ws.send(JSON.stringify({"code": "FETCH_DEVICES"}));
                 }
             },
@@ -410,29 +411,10 @@
                             // Optionally refresh the device list
                             this.handleReloadDevice()
                             break;
-                        case 'DEVICE_REMOVED': {
-                            const removedId = message.result?.device_id;
-                            const devices = message.result?.devices;
+                        case 'DEVICE_REMOVED':
                             showSuccessInfo('✅ ' + (message.message || 'Device removed'));
-
-                            if (Array.isArray(devices)) {
-                                this.deviceList = devices;
-                                this.connected_devices = devices;
-
-                                if (removedId && this.selectedDeviceId === removedId) {
-                                    this.selectedDeviceId = '';
-                                    this.applyDeviceHeader('');
-                                }
-
-                                if (!this.selectedDeviceId && this.deviceList.length > 0) {
-                                    const first = this.deviceList[0].id || this.deviceList[0].device;
-                                    this.setDeviceContext(first);
-                                }
-                            } else {
-                                this.handleReloadDevice();
-                            }
+                            this.handleReloadDevice();
                             break;
-                        }
                         default:
                             console.log(message)
                     }
