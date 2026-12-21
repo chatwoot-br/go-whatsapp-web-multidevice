@@ -15,8 +15,8 @@ github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 h1:DklsrG3d
 github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2/go.mod h1:WaHUgvxTVq04UNunO+XhnAqY/wQc+bxr74GqbsZ/Jqw=
 github.com/beeper/argo-go v1.1.2 h1:UQI2G8F+NLfGTOmTUI0254pGKx/HUU/etbUGTJv91Fs=
 github.com/beeper/argo-go v1.1.2/go.mod h1:M+LJAnyowKVQ6Rdj6XYGEn+qcVFkb3R/MUpqkGR0hM4=
-github.com/chatwoot-br/whatsmeow v0.0.0-20261221163801-22bf0b95ff5a h1:fX39JIdVaqGhx1jtHvWEcJ8g0cKicrDwq6x/5bg7AOQ=
-github.com/chatwoot-br/whatsmeow v0.0.0-20261221163801-22bf0b95ff5a/go.mod h1:A3ZEl7M0cfw4/5luvHUeVwCpz0KdkhJ/ivOdzx3W2LU=
+github.com/chatwoot-br/whatsmeow v0.0.0-20261221174022-ed96859cf08a h1:QhDYgDCQj5J/s30fkyQK0ENFHw1Wei337/kdeOVZ2Nc=
+github.com/chatwoot-br/whatsmeow v0.0.0-20261221174022-ed96859cf08a/go.mod h1:A3ZEl7M0cfw4/5luvHUeVwCpz0KdkhJ/ivOdzx3W2LU=
 github.com/clipperhouse/uax29/v2 v2.7.0 h1:+gs4oBZ2gPfVrKPthwbMzWZDaAFPGYK72F0NJv2v7Vk=
 github.com/clipperhouse/uax29/v2 v2.7.0/go.mod h1:EFJ2TJMRUaplDxHKj1qAEhCtQPW2tJSwu5BF98AuoVM=
 github.com/coder/websocket v1.8.16 h1:3u7G2/C4IF5ncN2CgWFzJDxi6r2YcAkrH4iuhW9Ufwo=

@@ -78,7 +78,8 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 )
 
-// The version required above plus two commits: Client.ConnectionState, and automatic reconnects that do not
-// dial after Disconnect. Only that version is replaced, so an upgrade does not build until the new version is
-// merged into the branch with those commits and both versions here are updated.
-replace go.mau.fi/whatsmeow v0.0.0-20261221143223-c25a93527915 => github.com/chatwoot-br/whatsmeow v0.0.0-20261221163801-22bf0b95ff5a
+// The version required above plus three commits: Client.ConnectionState, automatic reconnects that do not dial
+// after Disconnect, and requests to the phone for messages announced without content. Only that version is
+// replaced, so an upgrade does not build until the new version is merged into the branch with those commits
+// and both versions here are updated.
+replace go.mau.fi/whatsmeow v0.0.0-20261221143223-c25a93527915 => github.com/chatwoot-br/whatsmeow v0.0.0-20261221174022-ed96859cf08a
