@@ -8,6 +8,7 @@ import (
 	"crypto/hkdf"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -253,6 +254,8 @@ type whatsAppLink struct {
 	dial, handshake, close checkpoint
 	sessions               chan func(waBinary.Node) error
 	refusals               atomic.Int32 // how many of the next connections get HTTP 503, as in an outage
+	// answer replies to a client's request. Without a reply, the client keeps waiting.
+	answer func(request *waBinary.Node) (reply waBinary.Node, ok bool)
 
 	mu   sync.Mutex
 	conn net.Conn
@@ -281,15 +284,30 @@ func newWhatsAppLink(t *testing.T) *whatsAppLink {
 			link.close.pass()
 			return nil
 		})
-		send, err := link.answerHandshake(conn, serverKey, certificate)
+		send, open, err := link.answerHandshake(conn, serverKey, certificate)
 		if err != nil {
 			t.Errorf("stand-in handshake: %v", err)
 			return
 		}
 		link.sessions <- send
 		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
+			_, message, err := conn.ReadMessage()
+			if err != nil {
 				return
+			}
+			if link.answer == nil {
+				continue
+			}
+			request, err := open(message)
+			if err != nil {
+				t.Errorf("stand-in read: %v", err)
+				return
+			}
+			if reply, ok := link.answer(request); ok {
+				if err := send(reply); err != nil {
+					t.Errorf("stand-in answer: %v", err)
+					return
+				}
 			}
 		}
 	}))
@@ -383,8 +401,8 @@ func (c *checkpoint) pass() {
 }
 
 // answerHandshake is the server's half of the Noise XX handshake in whatsmeow's doHandshake. It
-// returns a function that sends a stanza to the client.
-func (l *whatsAppLink) answerHandshake(conn *websocket.Conn, serverKey *keys.KeyPair, certificate []byte) (func(waBinary.Node) error, error) {
+// returns a function that sends a stanza to the client and one that opens a message from it.
+func (l *whatsAppLink) answerHandshake(conn *websocket.Conn, serverKey *keys.KeyPair, certificate []byte) (send func(waBinary.Node) error, open func([]byte) (*waBinary.Node, error), err error) {
 	read := func(header int) (*waWa6.HandshakeMessage, error) {
 		_, frame, err := conn.ReadMessage()
 		if err != nil {
@@ -400,7 +418,7 @@ func (l *whatsAppLink) answerHandshake(conn *websocket.Conn, serverKey *keys.Key
 
 	hello, err := read(len(socket.WAConnHeader))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	l.handshake.pass()
 
@@ -421,11 +439,11 @@ func (l *whatsAppLink) answerHandshake(conn *websocket.Conn, serverKey *keys.Key
 		return errors.Join(err, noise.MixIntoKey(secret))
 	}
 	if err := mix(*ephemeral.Priv, clientKey); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	static := noise.Encrypt(serverKey.Pub[:])
 	if err := mix(*serverKey.Priv, clientKey); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	reply, err := proto.Marshal(&waWa6.HandshakeMessage{ServerHello: &waWa6.HandshakeMessage_ServerHello{
 		Ephemeral: ephemeral.Pub[:],
@@ -433,43 +451,79 @@ func (l *whatsAppLink) answerHandshake(conn *websocket.Conn, serverKey *keys.Key
 		Payload:   noise.Encrypt(certificate),
 	}})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := write(reply); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	finish, err := read(0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	clientStatic, err := noise.Decrypt(finish.GetClientFinish().GetStatic())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := mix(*ephemeral.Priv, [32]byte(clientStatic)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	_, toClient, err := splitKey(nil, chainingKey)
+	fromClient, toClient, err := splitKey(nil, chainingKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	block, err := aes.NewCipher(toClient)
+	outgoing, err := newStanzaCipher(toClient)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	seal, err := cipher.NewGCM(block)
+	incoming, err := newStanzaCipher(fromClient)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func(node waBinary.Node) error {
+	send = func(node waBinary.Node) error {
 		stanza, err := waBinary.Marshal(node)
 		if err != nil {
 			return err
 		}
-		// The nonce counts the stanzas of a connection, and no test sends a second one.
-		return write(seal.Seal(nil, make([]byte, seal.NonceSize()), stanza, nil))
-	}, nil
+		outgoing.mu.Lock()
+		defer outgoing.mu.Unlock()
+		return write(outgoing.Seal(nil, outgoing.nextNonce(), stanza, nil))
+	}
+	open = func(message []byte) (*waBinary.Node, error) {
+		stanza, err := incoming.Open(nil, incoming.nextNonce(), message[socket.FrameLengthSize:], nil)
+		if err != nil {
+			return nil, err
+		}
+		if stanza, err = waBinary.Unpack(stanza); err != nil {
+			return nil, err
+		}
+		return waBinary.Unmarshal(stanza)
+	}
+	return send, open, nil
+}
+
+// stanzaCipher is one direction of a connection. Its nonce counts the stanzas, so the lock also keeps
+// them in that order on the wire.
+type stanzaCipher struct {
+	cipher.AEAD
+	mu      sync.Mutex
+	stanzas uint32
+}
+
+func newStanzaCipher(key []byte) (*stanzaCipher, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	return &stanzaCipher{AEAD: aead}, err
+}
+
+func (c *stanzaCipher) nextNonce() []byte {
+	nonce := make([]byte, c.NonceSize())
+	binary.BigEndian.PutUint32(nonce[c.NonceSize()-4:], c.stanzas)
+	c.stanzas++
+	return nonce
 }
 
 func sharedSecret(private, public [32]byte) ([]byte, error) {

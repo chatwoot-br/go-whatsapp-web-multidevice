@@ -10,7 +10,7 @@ type IDeviceUsecase interface {
 	RemoveDevice(ctx context.Context, deviceID string) error
 	LoginDevice(ctx context.Context, deviceID string) error
 	LoginDeviceWithCode(ctx context.Context, deviceID string, phone string) (string, error)
-	LogoutDevice(ctx context.Context, deviceID string) error
+	LogoutDevice(ctx context.Context, deviceID string) (LogoutResult, error)
 	ReconnectDevice(ctx context.Context, deviceID string) error
 	GetStatus(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
 }

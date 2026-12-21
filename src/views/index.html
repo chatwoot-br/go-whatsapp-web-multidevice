@@ -198,6 +198,20 @@
             classProgress: 'green'
         });
     }
+    window.showLogoutResult = ({ message, results }) => {
+        if (!results.whatsapp_error) {
+            showSuccessInfo(message);
+            return;
+        }
+        $('body').toast({
+            position: 'bottom right',
+            title: 'Action needed',
+            message: message,
+            displayTime: 'auto',
+            showProgress: 'bottom',
+            classProgress: 'yellow'
+        });
+    }
 
 
     const baseHost = `${window.location.protocol}//${window.location.hostname}${window.location.port ? ':' + window.location.port : ''}`;

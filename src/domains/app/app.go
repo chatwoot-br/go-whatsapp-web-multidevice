@@ -3,12 +3,14 @@ package app
 import (
 	"context"
 	"time"
+
+	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
 )
 
 type IAppUsecase interface {
 	Login(ctx context.Context, deviceID string) (response LoginResponse, err error)
 	LoginWithCode(ctx context.Context, deviceID string, phoneNumber string) (loginCode string, err error)
-	Logout(ctx context.Context, deviceID string) (err error)
+	Logout(ctx context.Context, deviceID string) (response domainDevice.LogoutResult, err error)
 	Reconnect(ctx context.Context, deviceID string) (err error)
 	Status(ctx context.Context, deviceID string) (isConnected bool, isLoggedIn bool, err error)
 	FirstDevice(ctx context.Context) (response DevicesResponse, err error)

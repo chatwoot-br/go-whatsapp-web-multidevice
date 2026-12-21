@@ -23,3 +23,14 @@ type Device struct {
 	ProxyIP     string      `json:"proxy_ip,omitempty"`
 	CreatedAt   time.Time   `json:"created_at"`
 }
+
+// LogoutResult separates the sessions WhatsApp revoked from those deleted from this server, since only the
+// second can happen while WhatsApp is unreachable. Sessions are JIDs with the linked device's suffix.
+// WhatsAppError says why a deleted session was not revoked, and is empty when all of them were.
+type LogoutResult struct {
+	DeviceID          string   `json:"device_id"`
+	RevokedOnWhatsApp []string `json:"revoked_on_whatsapp"`
+	DeletedLocally    []string `json:"deleted_locally"`
+	WhatsAppError     string   `json:"whatsapp_error,omitempty"`
+	Message           string   `json:"-"`
+}
