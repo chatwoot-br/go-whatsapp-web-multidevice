@@ -780,14 +780,25 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	inst.clientBuild.Lock()
 	defer inst.clientBuild.Unlock()
 
-	if existing := inst.GetClient(); existing != nil {
-		inst.RefreshIdentity()
-		return inst, nil
+	if inst.GetClient() == nil {
+		if err := m.buildClient(ctx, inst, deviceID); err != nil {
+			return nil, err
+		}
 	}
+	inst.RefreshIdentity()
 
+	// A device removed while its client was being built had none to disconnect. Nobody may connect that
+	// client, neither the request that built it nor one that waited for it.
+	if listed, _ := m.GetDevice(inst.ID()); listed != inst {
+		return nil, fmt.Errorf("device %s was removed", deviceID)
+	}
+	return inst, nil
+}
+
+func (m *DeviceManager) buildClient(ctx context.Context, inst *DeviceInstance, deviceID string) error {
 	storeDevice, err := m.getOrCreateStoreDevice(ctx, deviceID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	configureDeviceProps()
@@ -826,12 +837,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	inst.SetOnLoggedOut(func() { m.forgetUnlinked(inst) })
 
 	inst.SetClient(client)
-	if listed, _ := m.GetDevice(inst.ID()); listed != inst {
-		return nil, fmt.Errorf("device %s was removed", deviceID)
-	}
-	inst.RefreshIdentity()
-
-	return inst, nil
+	return nil
 }
 
 func (m *DeviceManager) ensureInstance(deviceID string) *DeviceInstance {
