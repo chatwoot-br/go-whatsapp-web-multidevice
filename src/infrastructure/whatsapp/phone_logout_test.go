@@ -189,9 +189,7 @@ func requireUnlinkedLeavesList(t *testing.T, sessions *sqlstore.Container, chats
 	unlinkOnPhone(t, client)
 	requireListed(t, "after the logout", manager, otherNumber)
 
-	if err := client.Store.Delete(context.Background()); err != nil {
-		t.Fatalf("delete the session as whatsmeow does after a logout: %v", err)
-	}
+	deleteSession(t, client)
 	restarted, _ := startGateway(t, sessions, nil, chats, otherNumber)
 	requireListed(t, "after a restart", restarted, otherNumber)
 }
@@ -222,6 +220,15 @@ func pairDevice(t *testing.T, manager *whatsapp.DeviceManager, deviceID, number 
 	setSession(t, client.Store, number, linkedDevice)
 	client.DangerousInternals().DispatchEvent(&events.Connected{})
 	return client
+}
+
+// deleteSession deletes a session as whatsmeow does while it announces the logout. The gateway can handle the
+// logout before or after it.
+func deleteSession(t *testing.T, client *whatsmeow.Client) {
+	t.Helper()
+	if err := client.Store.Delete(context.Background()); err != nil {
+		t.Fatalf("delete session: %v", err)
+	}
 }
 
 // unlinkOnPhone sends the event alone. whatsmeow announces a logout before it deletes the session, so

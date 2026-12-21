@@ -15,24 +15,31 @@ const contactSignalAddress = "5511900000001:0"
 // Intent: unlinking a number on the phone deletes its keys from the separate keys store too, with those an
 // earlier session left there. The keys of other numbers stay even when the main store lacks their session,
 // since another gateway may share the database. The gateway builds the client of the first saved session by
-// another path than the rest.
+// another path than the rest, and by the time it deletes the keys whatsmeow has usually deleted the session.
 func TestPhoneLogoutDeletesKeysOfItsNumber(t *testing.T) {
-	for name, saved := range map[string][]string{
-		"first saved session": {unlinkedNumber, otherNumber},
-		"later saved session": {otherNumber, unlinkedNumber},
+	for name, test := range map[string]struct {
+		saved       []string
+		sessionGone bool
+	}{
+		"first saved session":     {saved: []string{unlinkedNumber, otherNumber}},
+		"later saved session":     {saved: []string{otherNumber, unlinkedNumber}},
+		"session already deleted": {saved: []string{unlinkedNumber, otherNumber}, sessionGone: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sessions, chats := newStores(t)
 			keys, _ := newStores(t)
-			for _, number := range saved {
+			for _, number := range test.saved {
 				savePairedDevice(t, sessions, chats, number)
 				saveKeys(t, keys, number, 1)
 				saveKeys(t, keys, number, 2)
 			}
-			manager, _ := startGateway(t, sessions, keys, chats, saved[0])
+			manager, _ := startGateway(t, sessions, keys, chats, test.saved[0])
 			unlinked, err := manager.EnsureClient(context.Background(), unlinkedNumber)
 			if err != nil {
 				t.Fatalf("create client: %v", err)
+			}
+			if test.sessionGone {
+				deleteSession(t, unlinked.GetClient())
 			}
 
 			unlinkOnPhone(t, unlinked.GetClient())
@@ -70,6 +77,7 @@ func TestPhoneLogoutKeepsKeysOfLinkedSessions(t *testing.T) {
 		saveKeys(t, keys, unlinkedNumber, 1)
 		saveKeys(t, keys, unlinkedNumber, 2)
 		_, client := startGateway(t, sessions, keys, chats, unlinkedNumber)
+		deleteSession(t, client)
 
 		unlinkOnPhone(t, client)
 
