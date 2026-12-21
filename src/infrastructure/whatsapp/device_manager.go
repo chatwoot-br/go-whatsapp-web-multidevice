@@ -459,6 +459,8 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 		m.initted = true
 	})
 
+	sessions, sessionsErr := m.store.GetAllDevices(ctx)
+
 	// Load from persisted registry
 	if m.storage != nil {
 		records, err := m.storage.ListDeviceRecords()
@@ -466,18 +468,18 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 			logrus.WithError(err).Warn("[DEVICE_MANAGER] failed to load device registry")
 		} else {
 			logrus.Infof("[DEVICE_MANAGER] discovered %d device records in registry", len(records))
+			fillMissingJIDs(records, sessions)
 			m.loadFromRegistry(records)
 		}
 	}
 
 	// Load from WhatsMeow store
-	devices, err := m.store.GetAllDevices(ctx)
-	if err != nil {
-		return err
+	if sessionsErr != nil {
+		return sessionsErr
 	}
 
-	logrus.Infof("[DEVICE_MANAGER] discovered %d device records in store", len(devices))
-	for _, dev := range devices {
+	logrus.Infof("[DEVICE_MANAGER] discovered %d device records in store", len(sessions))
+	for _, dev := range sessions {
 		if dev == nil || dev.ID == nil {
 			continue
 		}
@@ -500,12 +502,13 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 		}
 		m.mu.RUnlock()
 
-		// Skip if already matched
-		if existingByID != nil {
-			m.applyStoreJID(existingByID, jid)
+		// Skip if already matched. The device paired with this number comes before one that is only named
+		// after it, or both would connect the same session.
+		if matchedDevice != nil {
 			continue
 		}
-		if matchedDevice != nil {
+		if existingByID != nil {
+			m.applyStoreJID(existingByID, jid)
 			continue
 		}
 
@@ -541,6 +544,32 @@ func (m *DeviceManager) applyStoreJID(instance *DeviceInstance, jid string) {
 	instance.SetChatStorage(newDeviceChatStorage(jid, m.storage))
 }
 
+// fillMissingJIDs gives a record without a JID the number its ID names, when that number has a session no
+// other record is paired with. Versions up to v8.9.0+6 saved devices named by a JID without theirs, and
+// loadFromRegistry only hands the first session's client to a record that has it.
+func fillMissingJIDs(records []*domainChatStorage.DeviceRecord, sessions []*store.Device) {
+	unclaimed := make(map[string]bool)
+	for _, session := range sessions {
+		if session != nil && session.ID != nil {
+			unclaimed[session.ID.ToNonAD().String()] = true
+		}
+	}
+	for _, rec := range records {
+		if rec != nil {
+			delete(unclaimed, rec.JID)
+		}
+	}
+	for _, rec := range records {
+		if rec == nil || rec.JID != "" {
+			continue
+		}
+		if number := pairedNumber(rec.DeviceID, nil); unclaimed[number] {
+			rec.JID = number
+			delete(unclaimed, number)
+		}
+	}
+}
+
 // loadFromRegistry loads devices from the registry, handling deduplication.
 func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceRecord) {
 	// Collect JIDs from manual devices (device_id doesn't contain @)
@@ -562,7 +591,7 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 		}
 
 		// Skip auto-created devices if manual device with same JID exists
-		isAutoCreated := strings.Contains(rec.DeviceID, "@")
+		isAutoCreated := strings.Contains(rec.DeviceID, "@") && (rec.JID == "" || rec.JID == rec.DeviceID)
 		if isAutoCreated && manualDeviceJIDs[rec.DeviceID] {
 			logrus.Warnf("[DEVICE_MANAGER] removing auto-created device %s", rec.DeviceID)
 			_ = m.storage.DeleteDeviceRecord(rec.DeviceID)
@@ -582,8 +611,8 @@ func (m *DeviceManager) loadFromRegistry(records []*domainChatStorage.DeviceReco
 		// Check if a device with this JID already exists in memory (from InitWaCLI)
 		m.mu.RLock()
 		var existingByJID *DeviceInstance
-		for id, inst := range m.devices {
-			if rec.JID != "" && inst.JID() == rec.JID && id != rec.DeviceID {
+		for _, inst := range m.devices {
+			if rec.JID != "" && inst.JID() == rec.JID {
 				existingByJID = inst
 				break
 			}
@@ -753,32 +782,18 @@ func (m *DeviceManager) getOrCreateStoreDevice(ctx context.Context, deviceID str
 		return nil, fmt.Errorf("store container is nil")
 	}
 
-	// Try to reuse an existing device record if the ID maps to a JID.
-	if deviceID != "" {
-		if jid, err := types.ParseJID(deviceID); err == nil {
-			if dev, err := findStoreDeviceByJID(ctx, m.store, jid); err != nil {
-				return nil, err
-			} else if dev != nil {
-				return dev, nil
-			}
-		}
+	// Reuse the saved session of the number the device is paired with. Its ID counts only while it names
+	// that number: a device can be named with the JID of one number and paired with another.
+	id := deviceID
+	m.mu.RLock()
+	if inst, ok := m.devices[deviceID]; ok && inst.JID() != "" && inst.JID() != pairedNumber(deviceID, nil) {
+		id = inst.JID()
+	}
+	m.mu.RUnlock()
 
-		// If deviceID is not a valid JID, look up the device instance and use its JID
-		m.mu.RLock()
-		var instJID string
-		if inst, ok := m.devices[deviceID]; ok && inst.JID() != "" {
-			instJID = inst.JID()
-		}
-		m.mu.RUnlock()
-
-		if instJID != "" {
-			if jid, err := types.ParseJID(instJID); err == nil {
-				if dev, err := findStoreDeviceByJID(ctx, m.store, jid); err != nil {
-					return nil, err
-				} else if dev != nil {
-					return dev, nil
-				}
-			}
+	if jid, err := types.ParseJID(id); err == nil {
+		if dev, err := findStoreDeviceByJID(ctx, m.store, jid); err != nil || dev != nil {
+			return dev, err
 		}
 	}
 
