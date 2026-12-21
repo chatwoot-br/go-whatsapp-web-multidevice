@@ -13,8 +13,9 @@ import (
 const contactSignalAddress = "5511900000001:0"
 
 // Intent: unlinking a number on the phone deletes its keys from the separate keys store too, with those an
-// earlier session left there, and keeps the keys of the other numbers. The gateway builds the client of the
-// first saved session by another path than the rest.
+// earlier session left there. The keys of other numbers stay even when the main store lacks their session,
+// since another gateway may share the database. The gateway builds the client of the first saved session by
+// another path than the rest.
 func TestPhoneLogoutDeletesKeysOfItsNumber(t *testing.T) {
 	for name, saved := range map[string][]string{
 		"first saved session": {unlinkedNumber, otherNumber},
@@ -26,8 +27,8 @@ func TestPhoneLogoutDeletesKeysOfItsNumber(t *testing.T) {
 			for _, number := range saved {
 				savePairedDevice(t, sessions, chats, number)
 				saveKeys(t, keys, number, 1)
+				saveKeys(t, keys, number, 2)
 			}
-			saveKeys(t, keys, unlinkedNumber, 2)
 			manager, _ := startGateway(t, sessions, keys, chats, saved[0])
 			unlinked, err := manager.EnsureClient(context.Background(), unlinkedNumber)
 			if err != nil {
@@ -36,7 +37,7 @@ func TestPhoneLogoutDeletesKeysOfItsNumber(t *testing.T) {
 
 			unlinkOnPhone(t, unlinked.GetClient())
 
-			requireKeys(t, keys, linkedDevice(otherNumber, 1))
+			requireKeys(t, keys, linkedDevice(otherNumber, 1), linkedDevice(otherNumber, 2))
 		})
 	}
 }
