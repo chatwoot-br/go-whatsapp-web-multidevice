@@ -49,16 +49,11 @@ type IChatStorageRepository interface {
 	// Statistics
 	GetChatMessageCount(chatJID string) (int64, error)
 	GetChatMessageCountByDevice(deviceID, chatJID string) (int64, error)
-	GetTotalMessageCount() (int64, error)
-	GetTotalChatCount() (int64, error)
 	GetFilteredChatCount(filter *ChatFilter) (int64, error)
 	GetChatNameWithPushName(jid types.JID, chatJID string, senderUser string, pushName string) string
 	GetChatNameWithPushNameByDevice(deviceID string, jid types.JID, chatJID string, senderUser string, pushName string) string
-	GetStorageStatistics() (chatCount int64, messageCount int64, err error)
 
 	// Cleanup operations
-	TruncateAllChats() error
-	TruncateAllDataWithLogging(logPrefix string) error
 	DeleteDeviceData(deviceID string) error
 
 	// LID deduplication (fork-only — see docs/plans/2026-01-18-fix-history-sync-lid-duplicate-chats.md)
