@@ -302,31 +302,15 @@ func chatwootIdentifierForJID(jid string) string {
 // event pushname / phone number.
 func lookupContactDisplayName(ctx context.Context, jid string) string {
 	client := ClientFromContext(ctx)
-	if client == nil || client.Store == nil || client.Store.Contacts == nil {
-		return ""
-	}
 	parsed, err := types.ParseJID(jid)
-	if err != nil || parsed.IsEmpty() {
+	if err != nil {
 		return ""
 	}
 	// The incoming context may already be canceled (this runs from a goroutine,
 	// mirroring getGroupName); use a fresh short deadline for the local read.
 	freshCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	contact, err := client.Store.Contacts.GetContact(freshCtx, parsed)
-	if err != nil || !contact.Found {
-		return ""
-	}
-	switch {
-	case contact.FullName != "":
-		return contact.FullName
-	case contact.PushName != "":
-		return contact.PushName
-	case contact.BusinessName != "":
-		return contact.BusinessName
-	default:
-		return ""
-	}
+	return ContactName(freshCtx, client, parsed)
 }
 
 // extractMediaPath returns the on-disk path for a media field in the

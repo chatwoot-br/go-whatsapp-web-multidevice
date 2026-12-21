@@ -107,38 +107,10 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 		payload["from_name"] = pushname
 	}
 
-	// For outgoing messages (is_from_me), look up the chat name for contact creation
-	// Try multiple sources: chat storage (history sync) → contact store (WhatsApp contacts)
+	// from_name is the number's own name here, so the receiver learns the contact's name from chat_name.
 	if evt.Info.IsFromMe {
-		outgoingChatJID := evt.Info.Chat
-		chatJIDStr := outgoingChatJID.String()
-		var chatName string
-
-		// First try: chat storage (populated during history sync)
-		if chatStorageRepo != nil {
-			if chat, err := chatStorageRepo.GetChat(chatJIDStr); err == nil && chat != nil && chat.Name != "" {
-				chatName = chat.Name
-				logrus.Debugf("[Webhook] Found chat_name from storage: %s for %s", chatName, chatJIDStr)
-			}
-		}
-
-		// Second try: WhatsApp contact store (for contacts not in history sync)
-		if chatName == "" && client != nil && client.Store != nil && client.Store.Contacts != nil {
-			if contact, err := client.Store.Contacts.GetContact(ctx, outgoingChatJID.ToNonAD()); err == nil {
-				if contact.FullName != "" {
-					chatName = contact.FullName
-					logrus.Debugf("[Webhook] Found chat_name from contacts: %s for %s", chatName, chatJIDStr)
-				} else if contact.PushName != "" {
-					chatName = contact.PushName
-					logrus.Debugf("[Webhook] Found chat_name from contacts pushname: %s for %s", chatName, chatJIDStr)
-				}
-			}
-		}
-
-		if chatName != "" {
+		if chatName := outgoingChatName(ctx, client, evt.Info, chatStorageRepo); chatName != "" {
 			payload["chat_name"] = chatName
-		} else {
-			logrus.Debugf("[Webhook] No chat_name found for outgoing message to %s", chatJIDStr)
 		}
 	}
 
@@ -207,6 +179,28 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 	}
 
 	return EventTypeMessage, payload, nil
+}
+
+// outgoingChatName returns the name of the contact a message was sent to, or "" when no name is known.
+func outgoingChatName(ctx context.Context, client *whatsmeow.Client, info types.MessageInfo, chatStorageRepo domainChatStorage.IChatStorageRepository) string {
+	if client == nil || client.Store == nil || client.Store.ID == nil {
+		return ""
+	}
+	chatJID := NormalizeJIDFromLID(ctx, info.Chat.ToNonAD(), client)
+	if name := ContactName(ctx, client, chatJID); name != "" || chatStorageRepo == nil {
+		return name
+	}
+
+	// The storage handed to a session can be bound to another ID than the JID its chats are stored under.
+	chat, err := chatStorageRepo.GetChatByDevice(client.Store.ID.ToNonAD().String(), chatJID.String())
+	if err != nil {
+		log.Warnf("Failed to read the name of chat %s: %v", chatJID, err)
+		return ""
+	}
+	if chat == nil || chat.Name == chatJID.User || NamedAfterNumber(client, chatJID, chat.Name) {
+		return ""
+	}
+	return chat.Name
 }
 
 func buildFromFields(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) {

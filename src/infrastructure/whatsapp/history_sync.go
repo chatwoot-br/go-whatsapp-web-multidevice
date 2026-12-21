@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -200,7 +201,10 @@ func processConversationMessages(ctx context.Context, data *waHistorySync.Histor
 			displayName = cachedPushName
 		}
 
-		chatName := chatStorageRepo.GetChatNameWithPushName(jid, chatJID, "", displayName)
+		chatName := chatStorageRepo.GetChatNameWithPushNameByDevice(deviceID, jid, chatJID, "", displayName)
+		if NamedAfterNumber(client, jid, chatName) {
+			chatName = cmp.Or(displayName, jid.User)
+		}
 		ephemeralExpiration := conv.GetEphemeralExpiration()
 
 		messages := conv.GetMessages()

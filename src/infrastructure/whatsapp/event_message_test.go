@@ -8,8 +8,10 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/stretchr/testify/assert"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -19,31 +21,33 @@ import (
 // loud failure on accidental expansion of the call surface.
 type chatNameStubRepo struct {
 	domainChatStorage.IChatStorageRepository // embed to satisfy unused methods at compile time
-	chats                                    map[string]*domainChatStorage.Chat
-	getChatCalls                             []string
+	number                                   string
+	chat                                     *domainChatStorage.Chat
 }
 
-func (r *chatNameStubRepo) GetChat(jid string) (*domainChatStorage.Chat, error) {
-	r.getChatCalls = append(r.getChatCalls, jid)
-	if chat, ok := r.chats[jid]; ok {
-		return chat, nil
+func (r *chatNameStubRepo) GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error) {
+	if r.chat != nil && deviceID == r.number && jid == r.chat.JID {
+		return r.chat, nil
 	}
 	return nil, nil
 }
 
+// pairedClient has a number and knows no contact by name.
+func pairedClient(number types.JID) *whatsmeow.Client {
+	return &whatsmeow.Client{Store: &store.Device{ID: &number}}
+}
+
+// Intent: chat_name falls back to the name the history sync stored for the chat (commit 25f494b).
 func TestBuildEventPayload_ChatName_FromStorage(t *testing.T) {
 	chatJID := types.NewJID("5511999999999", types.DefaultUserServer)
-	repo := &chatNameStubRepo{
-		chats: map[string]*domainChatStorage.Chat{
-			chatJID.String(): {JID: chatJID.String(), Name: "Saved Contact"},
-		},
-	}
+	number := types.NewJID("5511955555555", types.DefaultUserServer)
+	repo := &chatNameStubRepo{number: number.String(), chat: &domainChatStorage.Chat{JID: chatJID.String(), Name: "Saved Contact"}}
 
 	evt := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{
 				Chat:     chatJID,
-				Sender:   chatJID,
+				Sender:   number,
 				IsFromMe: true,
 			},
 			ID:        "MSG-CHATNAME-1",
@@ -52,33 +56,25 @@ func TestBuildEventPayload_ChatName_FromStorage(t *testing.T) {
 		Message: &waE2E.Message{Conversation: protoString("hello")},
 	}
 
-	_, payload, err := buildEventPayload(context.Background(), nil, evt, repo)
+	_, payload, err := buildEventPayload(context.Background(), pairedClient(number), evt, repo)
 	if err != nil {
 		t.Fatalf("buildEventPayload: %v", err)
 	}
-	got, ok := payload["chat_name"].(string)
-	if !ok {
-		t.Fatalf("chat_name not in payload (or wrong type): %T", payload["chat_name"])
-	}
-	if got != "Saved Contact" {
-		t.Errorf("chat_name = %q, want %q", got, "Saved Contact")
-	}
-	if len(repo.getChatCalls) == 0 {
-		t.Error("expected GetChat to be called for chat_name lookup")
+	if got := payload["chat_name"]; got != "Saved Contact" {
+		t.Errorf("chat_name = %v, want %q", got, "Saved Contact")
 	}
 }
 
-// TestBuildEventPayload_ChatName_StorageMissNilClient asserts the no-source
-// branch: storage missing + nil client = no chat_name in payload (NOT crash).
+// Intent: a message is still forwarded, without chat_name, when no source has a name and the client is gone
+// (commit 25f494b).
 func TestBuildEventPayload_ChatName_StorageMissNilClient(t *testing.T) {
 	chatJID := types.NewJID("5511888888888", types.DefaultUserServer)
-	repo := &chatNameStubRepo{chats: map[string]*domainChatStorage.Chat{}}
 
 	evt := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{
 				Chat:     chatJID,
-				Sender:   chatJID,
+				Sender:   types.NewJID("5511955555555", types.DefaultUserServer),
 				IsFromMe: true,
 			},
 			ID:        "MSG-CHATNAME-2",
@@ -87,7 +83,7 @@ func TestBuildEventPayload_ChatName_StorageMissNilClient(t *testing.T) {
 		Message: &waE2E.Message{Conversation: protoString("hello")},
 	}
 
-	_, payload, err := buildEventPayload(context.Background(), nil, evt, repo)
+	_, payload, err := buildEventPayload(context.Background(), nil, evt, &chatNameStubRepo{})
 	if err != nil {
 		t.Fatalf("buildEventPayload: %v", err)
 	}
@@ -96,22 +92,19 @@ func TestBuildEventPayload_ChatName_StorageMissNilClient(t *testing.T) {
 	}
 }
 
-// TestBuildEventPayload_ChatName_OnlySetForOutgoing locks the invariant that
-// the chat_name lookup is only triggered for is_from_me=true messages.
+// Intent: only messages the number sent carry chat_name; a received one names its sender in from_name
+// (commit 25f494b).
 func TestBuildEventPayload_ChatName_OnlySetForOutgoing(t *testing.T) {
 	chatJID := types.NewJID("5511777777777", types.DefaultUserServer)
-	repo := &chatNameStubRepo{
-		chats: map[string]*domainChatStorage.Chat{
-			chatJID.String(): {JID: chatJID.String(), Name: "Should Not Appear"},
-		},
-	}
+	number := types.NewJID("5511955555555", types.DefaultUserServer)
+	repo := &chatNameStubRepo{number: number.String(), chat: &domainChatStorage.Chat{JID: chatJID.String(), Name: "Should Not Appear"}}
 
 	evt := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{
 				Chat:     chatJID,
 				Sender:   chatJID,
-				IsFromMe: false, // incoming — must NOT trigger chat_name lookup
+				IsFromMe: false,
 			},
 			ID:        "MSG-CHATNAME-3",
 			Timestamp: time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC),
@@ -119,15 +112,12 @@ func TestBuildEventPayload_ChatName_OnlySetForOutgoing(t *testing.T) {
 		Message: &waE2E.Message{Conversation: protoString("hi")},
 	}
 
-	_, payload, err := buildEventPayload(context.Background(), nil, evt, repo)
+	_, payload, err := buildEventPayload(context.Background(), pairedClient(number), evt, repo)
 	if err != nil {
 		t.Fatalf("buildEventPayload: %v", err)
 	}
-	if _, ok := payload["chat_name"]; ok {
-		t.Error("chat_name must NOT be set for incoming messages")
-	}
-	if len(repo.getChatCalls) != 0 {
-		t.Errorf("incoming message must skip GetChat lookup, got %d calls", len(repo.getChatCalls))
+	if got, ok := payload["chat_name"]; ok {
+		t.Errorf("chat_name of a received message = %v, want none", got)
 	}
 }
 

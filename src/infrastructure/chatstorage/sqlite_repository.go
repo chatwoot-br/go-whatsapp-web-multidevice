@@ -1,6 +1,7 @@
 package chatstorage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -1226,7 +1227,15 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 	sender := normalizedSender.ToNonAD().String()
 
 	// Get appropriate chat name using pushname if available (device-scoped)
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedChatJID, chatJID, normalizedSender.User, evt.Info.PushName)
+	contactUser, contactName := normalizedSender.User, evt.Info.PushName
+	if evt.Info.IsFromMe && normalizedChatJID.User != normalizedSender.User {
+		// The sender and the push name of a sent message are the number's own.
+		contactUser, contactName = normalizedChatJID.User, whatsapp.ContactName(ctx, client, normalizedChatJID)
+	}
+	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedChatJID, chatJID, contactUser, contactName)
+	if whatsapp.NamedAfterNumber(client, normalizedChatJID, chatName) {
+		chatName = cmp.Or(contactName, contactUser)
+	}
 
 	// Get existing chat to preserve ephemeral_expiration and archived status if needed (device-scoped)
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
