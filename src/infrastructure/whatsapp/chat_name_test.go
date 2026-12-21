@@ -20,7 +20,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const storeName = "Loja Exemplo"
+const (
+	storeName  = "Loja Exemplo"
+	contactLID = "920000000977"
+)
 
 // Intent: chat_name of a message sent from the phone is the contact's name however the number's session was loaded,
 // and the chat the message starts is not stored under the name of the number that sent it.
@@ -107,6 +110,25 @@ func TestChatStoredUnderNumbersNameIsRenamed(t *testing.T) {
 		requireStoredName(t, chats, contactNumber)
 	})
 
+	t.Run("message sent through the API", func(t *testing.T) {
+		chats, client := start(t)
+		if err := client.Store.Contacts.PutContactName(t.Context(), phone, "Ana", "Ana Exemplo"); err != nil {
+			t.Fatalf("save the contact in the address book: %v", err)
+		}
+		ctx := whatsapp.ContextWithDevice(t.Context(), whatsapp.NewDeviceInstance(unlinkedNumber, client, chats))
+		if err := chats.StoreSentMessageWithContext(ctx, "3EB0A1B2C3D4E5F60728", jidOf(unlinkedNumber), phone.String(), "Pedido entregue", time.Date(2026, 12, 21, 18, 5, 0, 0, time.UTC), nil); err != nil {
+			t.Fatalf("store the sent message: %v", err)
+		}
+		requireStoredName(t, chats, "Ana Exemplo")
+	})
+
+	t.Run("call from the contact", func(t *testing.T) {
+		chats, client := start(t)
+		client.DangerousInternals().DispatchEvent(&events.CallOffer{BasicCallMeta: types.BasicCallMeta{
+			From: phone, CallCreator: phone, CallID: "A1B2C3D4E5F6071829", Timestamp: time.Date(2026, 12, 21, 18, 7, 0, 0, time.UTC)}})
+		requireStoredName(t, chats, contactNumber)
+	})
+
 	t.Run("history with the contact's name", func(t *testing.T) {
 		chats, client := start(t)
 		syncHistory(t, client, phone, "Ana Exemplo")
@@ -148,6 +170,25 @@ func TestHistoryKeepsStoredChatName(t *testing.T) {
 	})
 }
 
+// Intent: chat_name is left out when no name is known (docs/webhook-payload.md), also for a chat the history named by
+// the digits of the contact's hidden identifier, before the gateway knew the phone number.
+func TestHiddenIdentifierIsNotSentAsChatName(t *testing.T) {
+	whatsapp.EnsureLogger()
+	sessions, chats := newStores(t)
+	savePairedDevice(t, sessions, chats, unlinkedNumber)
+	_, client := startGateway(t, sessions, nil, chats, unlinkedNumber)
+	syncHistory(t, client, types.NewJID(contactLID, types.HiddenUserServer), "")
+	phone, lid := contactJIDs(t, client)
+	if err := chats.MergeLIDChat(jidOf(unlinkedNumber), lid.String(), phone.String()); err != nil {
+		t.Fatalf("join the contact's chats: %v", err)
+	}
+	webhooks := receiveWebhooks(t)
+
+	sendFromPhone(client, lid, "3EB0A1B2C3D4E5F60729", "Bom dia, já saiu sim")
+
+	requireChatName(t, webhooks, nil)
+}
+
 // Intent: in the chat a number has with itself the contact is the number, so its own name is the right one.
 func TestOwnChatKeepsNumbersName(t *testing.T) {
 	whatsapp.EnsureLogger()
@@ -165,7 +206,7 @@ func TestOwnChatKeepsNumbersName(t *testing.T) {
 // contactJIDs returns the contact's phone number and hidden identifier, which the number already knows to be one.
 func contactJIDs(t *testing.T, client *whatsmeow.Client) (phone, lid types.JID) {
 	t.Helper()
-	phone, lid = types.NewJID(contactNumber, types.DefaultUserServer), types.NewJID("920000000977", types.HiddenUserServer)
+	phone, lid = types.NewJID(contactNumber, types.DefaultUserServer), types.NewJID(contactLID, types.HiddenUserServer)
 	if err := client.Store.LIDs.PutLIDMapping(t.Context(), lid, phone); err != nil {
 		t.Fatalf("link the contact's JIDs: %v", err)
 	}

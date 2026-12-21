@@ -197,7 +197,7 @@ func outgoingChatName(ctx context.Context, client *whatsmeow.Client, info types.
 		log.Warnf("Failed to read the name of chat %s: %v", chatJID, err)
 		return ""
 	}
-	if chat == nil || chat.Name == chatJID.User || NamedAfterNumber(client, chatJID, chat.Name) {
+	if chat == nil || isPhoneNumber(chat.Name) || NamedAfterNumber(client, chatJID, chat.Name) {
 		return ""
 	}
 	return chat.Name
