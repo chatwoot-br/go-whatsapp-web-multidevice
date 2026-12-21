@@ -119,9 +119,11 @@ func TestLogoutByNumberBroadcastsSlotID(t *testing.T) {
 }
 
 // Intent, from the bug this fixes: whatsmeow's own logout waits for a redial in progress, so one that
-// WhatsApp accepts and never answers must not keep the session from being deleted.
+// WhatsApp accepts and never answers must not keep the session from being deleted. When WhatsApp answers
+// after that, the redial logs nothing in, because its session is gone.
 func TestLogoutDoesNotWaitForStuckRedial(t *testing.T) {
 	link := newWhatsAppLink(t)
+	link.abandoned = make(chan error, 1)
 	_, devices := newLoggedInDevice(t, link)
 	release := link.dial.hold(t)
 	link.drop(t)
@@ -138,7 +140,9 @@ func TestLogoutDoesNotWaitForStuckRedial(t *testing.T) {
 	result := receive(t, answers, "the logout to answer")
 	assert.Equal(t, []string{testDeviceID}, result.DeletedLocally)
 	assert.Equal(t, "websocket not connected", result.WhatsAppError)
+
 	release()
+	receive(t, link.abandoned, "the redial to end without a login")
 }
 
 // Intent, from the bug this fixes: a login that starts while its device is logged out does not stay connected
