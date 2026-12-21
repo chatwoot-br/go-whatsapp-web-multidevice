@@ -54,6 +54,8 @@ func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
 		handleStreamReplaced(ctx)
 	case *events.Message:
 		handleMessage(ctx, evt, chatStorageRepo, client)
+	case *events.UndecryptableMessage:
+		handleUndecryptableMessage(evt, client)
 	case *events.Receipt:
 		handleReceipt(ctx, evt, instance.JID(), client)
 	case *events.Archive:
@@ -251,6 +253,25 @@ func handleReconnectRequest(instance *DeviceInstance) {
 
 func handleStreamReplaced(_ context.Context) {
 	os.Exit(0)
+}
+
+// handleUndecryptableMessage asks the phone for a message that WhatsApp announced without its content.
+//
+// Client.AutomaticMessageRerequestFromPhone does this in whatsmeow, but it also asks for messages that failed to
+// decrypt. Their sender sends them again, and webhooks would get them twice: nothing after whatsmeow drops a
+// message ID that was already delivered.
+func handleUndecryptableMessage(evt *events.UndecryptableMessage, client *whatsmeow.Client) {
+	// whatsmeow stopped asking for these two types, as unnecessary.
+	if client == nil || !evt.IsUnavailable || evt.UnavailableType == events.UnavailableTypeViewOnce || evt.UnavailableType == events.UnavailableTypeSenderDrop {
+		return
+	}
+	// The answer to this request arrives through the loop that is running this handler.
+	go func() {
+		request := client.BuildUnavailableMessageRequest(evt.Info.Chat, evt.Info.Sender, evt.Info.ID)
+		if _, err := client.SendPeerMessage(context.Background(), request); err != nil {
+			log.Warnf("Failed to ask the phone for message %s: %v", evt.Info.ID, err)
+		}
+	}()
 }
 
 func handleReceipt(ctx context.Context, evt *events.Receipt, deviceID string, client *whatsmeow.Client) {
