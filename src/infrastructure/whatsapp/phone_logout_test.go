@@ -228,7 +228,11 @@ func pairDevice(t *testing.T, manager *whatsapp.DeviceManager, deviceID, number 
 // the gateway must not count on the session being gone.
 func unlinkOnPhone(t *testing.T, client *whatsmeow.Client) {
 	t.Helper()
-	go client.DangerousInternals().DispatchEvent(&events.LoggedOut{Reason: events.ConnectFailureLoggedOut})
+	handled := make(chan struct{})
+	go func() {
+		defer close(handled)
+		client.DangerousInternals().DispatchEvent(&events.LoggedOut{Reason: events.ConnectFailureLoggedOut})
+	}()
 	select {
 	case message := <-websocket.Broadcast:
 		if message.Code != "LOGOUT_COMPLETE" {
@@ -237,6 +241,9 @@ func unlinkOnPhone(t *testing.T, client *whatsmeow.Client) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the gateway never finished the logout")
 	}
+	// The handler reads the session once more after the announcement, which a test that deletes the
+	// session next must not race with.
+	<-handled
 }
 
 func storeConversation(t *testing.T, chats domainChatStorage.IChatStorageRepository, number string) {
