@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -43,24 +44,12 @@ func TestPhoneLogoutDeletesOnlyItsNumber(t *testing.T) {
 	})
 
 	t.Run("device restored at start", func(t *testing.T) {
-		ctx := context.Background()
 		sessions, chats := newStores(t)
 		for _, number := range []string{unlinkedNumber, otherNumber} {
-			session := sessions.NewDevice()
-			setSession(t, session, number, 1)
-			if err := chats.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: "device-" + number, JID: jidOf(number)}); err != nil {
-				t.Fatalf("save device record: %v", err)
-			}
+			savePairedDevice(t, sessions, chats, number)
 			storeConversation(t, chats, number)
 		}
-		t.Cleanup(whatsapp.ResetGlobalState)
-		client := whatsapp.InitWaCLI(ctx, sessions, nil, chats)
-		if err := whatsapp.GetDeviceManager().LoadExistingDevices(ctx); err != nil {
-			t.Fatalf("load devices: %v", err)
-		}
-		if got := client.Store.ID.User; got != unlinkedNumber {
-			t.Fatalf("the gateway starts with the client of %s, want %s", got, unlinkedNumber)
-		}
+		_, client := startGateway(t, sessions, chats, unlinkedNumber)
 
 		unlinkOnPhone(t, client)
 
@@ -69,20 +58,59 @@ func TestPhoneLogoutDeletesOnlyItsNumber(t *testing.T) {
 	})
 }
 
+// Intent: a number unlinked on the phone leaves the device list and stays out after a restart, however its
+// client was built. The other numbers stay listed.
+func TestPhoneLogoutLeavesDeviceList(t *testing.T) {
+	t.Run("device paired in this run", func(t *testing.T) {
+		sessions, chats := newStores(t)
+		savePairedDevice(t, sessions, chats, otherNumber)
+		manager, _ := startGateway(t, sessions, chats, otherNumber)
+		client := pairDevice(t, manager, unlinkedNumber, unlinkedNumber, 1)
+
+		requireUnlinkedLeavesList(t, sessions, chats, manager, client)
+	})
+
+	t.Run("device restored at start", func(t *testing.T) {
+		sessions, chats := newStores(t)
+		savePairedDevice(t, sessions, chats, unlinkedNumber)
+		savePairedDevice(t, sessions, chats, otherNumber)
+		manager, client := startGateway(t, sessions, chats, unlinkedNumber)
+
+		requireUnlinkedLeavesList(t, sessions, chats, manager, client)
+	})
+}
+
 // Intent: a number paired again on another device is still linked when its old device is unlinked, so its
 // conversations stay until the last device of that number is unlinked.
 func TestPhoneLogoutKeepsNumberLinkedOnAnotherDevice(t *testing.T) {
-	sessions, chats := newStores(t)
-	manager := whatsapp.NewDeviceManager(sessions, nil, chats)
-	oldClient := pairDevice(t, manager, "loja-antiga", unlinkedNumber, 1)
-	newClient := pairDevice(t, manager, "loja-nova", unlinkedNumber, 2)
-	storeConversation(t, chats, unlinkedNumber)
+	requireKeptUntilLast := func(t *testing.T, chats domainChatStorage.IChatStorageRepository, oldClient, newClient *whatsmeow.Client) {
+		t.Helper()
+		storeConversation(t, chats, unlinkedNumber)
 
-	unlinkOnPhone(t, oldClient)
-	requireConversation(t, chats, unlinkedNumber, true)
+		unlinkOnPhone(t, oldClient)
+		requireConversation(t, chats, unlinkedNumber, true)
 
-	unlinkOnPhone(t, newClient)
-	requireConversation(t, chats, unlinkedNumber, false)
+		unlinkOnPhone(t, newClient)
+		requireConversation(t, chats, unlinkedNumber, false)
+	}
+
+	t.Run("old device paired in this run", func(t *testing.T) {
+		sessions, chats := newStores(t)
+		manager := whatsapp.NewDeviceManager(sessions, nil, chats)
+		oldClient := pairDevice(t, manager, "loja-antiga", unlinkedNumber, 1)
+		newClient := pairDevice(t, manager, "loja-nova", unlinkedNumber, 2)
+
+		requireKeptUntilLast(t, chats, oldClient, newClient)
+	})
+
+	t.Run("old device restored at start", func(t *testing.T) {
+		sessions, chats := newStores(t)
+		savePairedDevice(t, sessions, chats, unlinkedNumber)
+		manager, oldClient := startGateway(t, sessions, chats, unlinkedNumber)
+		newClient := pairDevice(t, manager, "loja-nova", unlinkedNumber, 2)
+
+		requireKeptUntilLast(t, chats, oldClient, newClient)
+	})
 }
 
 func jidOf(number string) string { return number + "@s.whatsapp.net" }
@@ -123,6 +151,60 @@ func setSession(t *testing.T, session *store.Device, number string, linkedDevice
 	}
 	if err := session.Save(context.Background()); err != nil {
 		t.Fatalf("save session: %v", err)
+	}
+}
+
+// savePairedDevice leaves the stores as an earlier run that paired the number does, with the device named
+// after the number, as Chatwoot does.
+func savePairedDevice(t *testing.T, sessions *sqlstore.Container, chats domainChatStorage.IChatStorageRepository, number string) {
+	t.Helper()
+	setSession(t, sessions.NewDevice(), number, 1)
+	if err := chats.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: number, JID: jidOf(number)}); err != nil {
+		t.Fatalf("save device record: %v", err)
+	}
+}
+
+// startGateway restores the saved devices and returns the client of the first saved session, which the
+// gateway builds by another path than the rest.
+func startGateway(t *testing.T, sessions *sqlstore.Container, chats domainChatStorage.IChatStorageRepository, first string) (*whatsapp.DeviceManager, *whatsmeow.Client) {
+	t.Helper()
+	ctx := context.Background()
+	whatsapp.ResetGlobalState()
+	t.Cleanup(whatsapp.ResetGlobalState)
+	client := whatsapp.InitWaCLI(ctx, sessions, nil, chats)
+	if id := client.Store.ID; id == nil || id.User != first {
+		t.Fatalf("the gateway starts with the client of %v, want %s", id, first)
+	}
+	manager := whatsapp.GetDeviceManager()
+	if err := manager.LoadExistingDevices(ctx); err != nil {
+		t.Fatalf("load devices: %v", err)
+	}
+	return manager, client
+}
+
+func requireUnlinkedLeavesList(t *testing.T, sessions *sqlstore.Container, chats domainChatStorage.IChatStorageRepository, manager *whatsapp.DeviceManager, client *whatsmeow.Client) {
+	t.Helper()
+	requireListed(t, "before the logout", manager, unlinkedNumber, otherNumber)
+
+	unlinkOnPhone(t, client)
+	requireListed(t, "after the logout", manager, otherNumber)
+
+	if err := client.Store.Delete(context.Background()); err != nil {
+		t.Fatalf("delete the session as whatsmeow does after a logout: %v", err)
+	}
+	restarted, _ := startGateway(t, sessions, chats, otherNumber)
+	requireListed(t, "after a restart", restarted, otherNumber)
+}
+
+func requireListed(t *testing.T, when string, manager *whatsapp.DeviceManager, want ...string) {
+	t.Helper()
+	var got []string
+	for _, listed := range manager.ListDevices() {
+		got = append(got, listed.ID())
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("listed devices %s are %v, want %v", when, got, want)
 	}
 }
 
