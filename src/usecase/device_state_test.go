@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,6 +153,12 @@ func receive[T any](t *testing.T, from <-chan T, what string) T {
 // gateway does when it starts. Each login WhatsApp accepts arrives in logins.
 func newPairedDevice(t *testing.T) (client *whatsmeow.Client, devices domainDevice.IDeviceUsecase, logins <-chan context.Context) {
 	t.Helper()
+	client, manager, logins := newPairedManager(t)
+	return client, NewDeviceService(manager), logins
+}
+
+func newPairedManager(t *testing.T) (client *whatsmeow.Client, manager *whatsapp.DeviceManager, logins <-chan context.Context) {
+	t.Helper()
 	ctx := context.Background()
 	uri := sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "whatsmeow.db"), true, true)
 	container, err := sqlstore.New(ctx, sqlite.DriverName, uri, nil)
@@ -176,7 +183,7 @@ func newPairedDevice(t *testing.T) (client *whatsmeow.Client, devices domainDevi
 		t.Fatalf("save session: %v", err)
 	}
 
-	manager := whatsapp.NewDeviceManager(container, nil, nil)
+	manager = whatsapp.NewDeviceManager(container, nil, nil)
 	instance, err := manager.EnsureClient(ctx, testDeviceID)
 	if err != nil {
 		t.Fatalf("create client: %v", err)
@@ -185,7 +192,7 @@ func newPairedDevice(t *testing.T) (client *whatsmeow.Client, devices domainDevi
 	t.Cleanup(client.Disconnect)
 	accepted := make(chan context.Context, 1)
 	client.Store.PreKeys = stopAfterLogin{client.Store.PreKeys, accepted}
-	return client, NewDeviceService(manager), accepted
+	return client, manager, accepted
 }
 
 // stopAfterLogin passes on the context of every accepted login, which is tied to the connection it
@@ -246,6 +253,7 @@ type whatsAppLink struct {
 	server                 string
 	dial, handshake, close checkpoint
 	sessions               chan func(waBinary.Node) error
+	refusals               atomic.Int32 // how many of the next connections get HTTP 503, as in an outage
 	// answer replies to a client's request. Without a reply, the client keeps waiting.
 	answer func(request *waBinary.Node) (reply waBinary.Node, ok bool)
 
@@ -265,6 +273,12 @@ func newWhatsAppLink(t *testing.T) *whatsAppLink {
 	}
 
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	app.Use(func(c *fiber.Ctx) error {
+		if link.refusals.Add(-1) >= 0 {
+			return c.SendStatus(http.StatusServiceUnavailable)
+		}
+		return c.Next()
+	})
 	app.Get("/ws/chat", websocket.New(func(conn *websocket.Conn) {
 		conn.SetCloseHandler(func(int, string) error {
 			link.close.pass()

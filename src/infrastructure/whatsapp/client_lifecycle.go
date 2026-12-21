@@ -35,3 +35,17 @@ func GetDeviceManager() *DeviceManager {
 	defer globalStateMu.RUnlock()
 	return deviceManager
 }
+
+// ConnectAndKeepTrying dials once and returns the outcome. When the dial fails, whatsmeow's own
+// retries go on in the background until the client connects or Disconnect is called.
+//
+// Use it to dial a paired client after Disconnect, which ends the retries that a drop had started:
+// Connect alone would leave the device offline after an outage. Client.InitialAutoReconnect does
+// not replace it, because it gives up on failed handshakes and reports a failed dial as a success.
+func ConnectAndKeepTrying(client *whatsmeow.Client) error {
+	err := client.Connect()
+	if err != nil {
+		go client.DangerousInternals().AutoReconnect(client.BackgroundEventCtx)
+	}
+	return err
+}
