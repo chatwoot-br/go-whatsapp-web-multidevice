@@ -60,7 +60,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		qrCancel()
 		logrus.Errorf("[LOGIN][%s] GetQRChannel failed: %v", deviceID, err)
 		if errors.Is(err, whatsmeow.ErrQRStoreContainsID) {
-			_ = client.Connect()
+			_ = whatsapp.ConnectAndKeepTrying(client)
 			instance.RefreshIdentity()
 			if client.IsLoggedIn() {
 				return response, pkgError.ErrAlreadyLoggedIn
@@ -200,7 +200,7 @@ func (service *serviceApp) Reconnect(_ context.Context, deviceID string) (err er
 	}
 
 	client.Disconnect()
-	err = client.Connect()
+	err = whatsapp.ConnectAndKeepTrying(client)
 	instance.RefreshIdentity()
 	if err != nil {
 		logrus.Errorf("[RECONNECT][%s] Reconnect failed: %v", deviceID, err)

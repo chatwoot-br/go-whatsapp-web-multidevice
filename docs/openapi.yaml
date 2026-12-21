@@ -110,6 +110,9 @@ paths:
       tags:
         - app
       summary: Reconnecting to whatsapp server
+      description: >-
+        Closes a paired device's connection to WhatsApp and opens a new one. If that attempt fails, the
+        answer is a 500 and the device keeps trying in the background until it connects or is logged out.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       responses:
@@ -442,7 +445,9 @@ paths:
       tags:
         - device
       summary: Reconnect device
-      description: Reconnect a specific device to WhatsApp
+      description: >-
+        Closes a paired device's connection to WhatsApp and opens a new one. If that attempt fails, the
+        answer is a 500 and the device keeps trying in the background until it connects or is logged out.
       parameters:
         - name: device_id
           in: path

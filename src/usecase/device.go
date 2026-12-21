@@ -117,7 +117,7 @@ func (s *serviceDevice) ReconnectDevice(_ context.Context, deviceID string) erro
 		}
 
 		client.Disconnect()
-		return client.Connect()
+		return whatsapp.ConnectAndKeepTrying(client)
 	}
 	return fmt.Errorf("device %s not found", deviceID)
 }
