@@ -39,6 +39,10 @@ func TestDeviceNamedByJIDStaysSingleAfterRestart(t *testing.T) {
 			{jidOf(unlinkedNumber), otherNumber},
 			{"filial", unlinkedNumber},
 		},
+		"named after the number of another device and never paired": {
+			{jidOf("5511987654321"), "551187654321"},
+			{jidOf("551187654321"), ""},
+		},
 		"named after the numbers of each other": {
 			{jidOf(unlinkedNumber), otherNumber},
 			{jidOf(otherNumber), unlinkedNumber},
@@ -48,7 +52,11 @@ func TestDeviceNamedByJIDStaysSingleAfterRestart(t *testing.T) {
 			sessions, chats := newStores(t)
 			manager := whatsapp.NewDeviceManager(sessions, nil, chats)
 			for _, device := range devices {
-				pairDevice(t, manager, device.id, device.number, 1)
+				if device.number != "" {
+					pairDevice(t, manager, device.id, device.number, 1)
+				} else if _, err := manager.CreateDevice(context.Background(), device.id); err != nil {
+					t.Fatalf("create device: %v", err)
+				}
 			}
 
 			requireDevicesAfterRestart(t, sessions, chats, devices)
@@ -104,14 +112,17 @@ func requireDevicesAfterRestart(t *testing.T, sessions *sqlstore.Container, chat
 	}
 
 	for _, device := range want {
-		if device.number == "" {
-			continue
-		}
 		instance, err := manager.EnsureClient(ctx, device.id)
 		if err != nil {
 			t.Fatalf("create client of %s: %v", device.id, err)
 		}
 		client := instance.GetClient()
+		if device.number == "" {
+			if client.Store.ID != nil {
+				t.Fatalf("%s was never paired and would connect the session of %v", device.id, client.Store.ID)
+			}
+			continue
+		}
 		if client.Store.ID == nil || client.Store.ID.User != device.number {
 			t.Fatalf("%s would connect the session of %v, want the one of %s", device.id, client.Store.ID, device.number)
 		}

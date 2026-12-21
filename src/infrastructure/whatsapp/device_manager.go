@@ -782,14 +782,25 @@ func (m *DeviceManager) getOrCreateStoreDevice(ctx context.Context, deviceID str
 		return nil, fmt.Errorf("store container is nil")
 	}
 
-	// Reuse the saved session of the number the device is paired with. Its ID counts only while it names
-	// that number: a device can be named with the JID of one number and paired with another.
-	id := deviceID
+	// A session serves one device. A paired device reuses the one of its number, whatever number its ID
+	// names. An unpaired one reuses the one its ID names, unless another device is paired with that number.
+	id, named := deviceID, pairedNumber(deviceID, nil)
+	paired, taken := "", false
 	m.mu.RLock()
-	if inst, ok := m.devices[deviceID]; ok && inst.JID() != "" && inst.JID() != pairedNumber(deviceID, nil) {
-		id = inst.JID()
+	for _, inst := range m.devices {
+		if inst.ID() == deviceID {
+			paired = inst.JID()
+		} else if named != "" && inst.JID() == named {
+			taken = true
+		}
 	}
 	m.mu.RUnlock()
+	if paired == "" && taken {
+		return m.store.NewDevice(), nil
+	}
+	if paired != "" && paired != named {
+		id = paired
+	}
 
 	if jid, err := types.ParseJID(id); err == nil {
 		if dev, err := findStoreDeviceByJID(ctx, m.store, jid); err != nil || dev != nil {
