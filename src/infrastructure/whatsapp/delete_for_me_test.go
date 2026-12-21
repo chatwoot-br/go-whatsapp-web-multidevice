@@ -43,7 +43,7 @@ func TestDeleteForMeDeletesStoredMessage(t *testing.T) {
 	t.Run("first device restored at start", func(t *testing.T) {
 		sessions, chats := newStores(t)
 		savePairedDevice(t, sessions, chats, unlinkedNumber)
-		_, client := startGateway(t, sessions, chats, unlinkedNumber)
+		_, client := startGateway(t, sessions, nil, chats, unlinkedNumber)
 		requireDeleted(t, chats, client)
 	})
 
@@ -51,7 +51,7 @@ func TestDeleteForMeDeletesStoredMessage(t *testing.T) {
 		sessions, chats := newStores(t)
 		savePairedDevice(t, sessions, chats, otherNumber)
 		savePairedDevice(t, sessions, chats, unlinkedNumber)
-		manager, _ := startGateway(t, sessions, chats, otherNumber)
+		manager, _ := startGateway(t, sessions, nil, chats, otherNumber)
 		requireDeleted(t, chats, clientOf(t, manager, unlinkedNumber))
 	})
 }
