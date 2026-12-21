@@ -89,6 +89,7 @@ func TestDeduplicateLIDChats_GetLIDChatsError(t *testing.T) {
 	}
 }
 
+// Intent: a reaction in the phone's history is stored with its text and the message it answers (commit 66065fc).
 func TestProcessConversationMessagesPersistsReactionEvents(t *testing.T) {
 	originalLog := log
 	log = waLog.Noop
