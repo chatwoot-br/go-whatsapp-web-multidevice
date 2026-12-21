@@ -57,8 +57,6 @@ type IChatStorageRepository interface {
 	GetStorageStatistics() (chatCount int64, messageCount int64, err error)
 
 	// Cleanup operations
-	TruncateAllChats() error
-	TruncateAllDataWithLogging(logPrefix string) error
 	DeleteDeviceData(deviceID string) error
 
 	// LID deduplication (fork-only — see docs/plans/2026-01-18-fix-history-sync-lid-duplicate-chats.md)

@@ -1002,50 +1002,6 @@ func (r *SQLiteRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFi
 	return r.getCount(query, args...)
 }
 
-// TruncateAllChats deletes all chats from the database
-// Note: Due to foreign key constraints, dependent rows are cleaned up first
-func (r *SQLiteRepository) TruncateAllChats() error {
-	tx, err := r.db.Begin()
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	_, err = tx.Exec("DELETE FROM message_reactions")
-	if err != nil {
-		return fmt.Errorf("failed to delete message reactions: %w", err)
-	}
-
-	_, err = tx.Exec("DELETE FROM message_edits")
-	if err != nil {
-		return fmt.Errorf("failed to delete message edits: %w", err)
-	}
-
-	_, err = tx.Exec("DELETE FROM chatwoot_message_links")
-	if err != nil {
-		return fmt.Errorf("failed to delete chatwoot message links: %w", err)
-	}
-
-	_, err = tx.Exec("DELETE FROM chatwoot_forward_queue")
-	if err != nil {
-		return fmt.Errorf("failed to delete chatwoot forward queue: %w", err)
-	}
-
-	// Delete messages after dependent rows to keep cleanup explicit.
-	_, err = tx.Exec("DELETE FROM messages")
-	if err != nil {
-		return fmt.Errorf("failed to delete messages: %w", err)
-	}
-
-	// Delete chats
-	_, err = tx.Exec("DELETE FROM chats")
-	if err != nil {
-		return fmt.Errorf("failed to delete chats: %w", err)
-	}
-
-	return tx.Commit()
-}
-
 // DeleteDeviceData deletes all chats, messages, and edit history for a specific device_id.
 func (r *SQLiteRepository) DeleteDeviceData(deviceID string) error {
 	if deviceID == "" {
@@ -1728,37 +1684,6 @@ func (r *SQLiteRepository) GetStorageStatistics() (chatCount int64, messageCount
 	}
 
 	return chatCount, messageCount, nil
-}
-
-// TruncateAllDataWithLogging performs truncation with detailed logging
-func (r *SQLiteRepository) TruncateAllDataWithLogging(logPrefix string) error {
-	// Get statistics before truncation
-	chatCount, messageCount, err := r.GetStorageStatistics()
-	if err != nil {
-		logrus.Warnf("[%s] Failed to get storage statistics before truncation: %v", logPrefix, err)
-	} else {
-		logrus.Infof("[%s] Storage before truncation: %d chats, %d messages", logPrefix, chatCount, messageCount)
-	}
-
-	// Perform truncation
-	if err := r.TruncateAllChats(); err != nil {
-		return fmt.Errorf("failed to truncate chatstorage data: %w", err)
-	}
-
-	// Verify truncation
-	chatCountAfter, messageCountAfter, err := r.GetStorageStatistics()
-	if err != nil {
-		logrus.Warnf("[%s] Failed to get storage statistics after truncation: %v", logPrefix, err)
-	} else {
-		logrus.Infof("[%s] Storage after truncation: %d chats, %d messages", logPrefix, chatCountAfter, messageCountAfter)
-		if chatCountAfter == 0 && messageCountAfter == 0 {
-			logrus.Infof("[%s] ✅ Chatstorage truncation completed successfully", logPrefix)
-		} else {
-			logrus.Warnf("[%s] ⚠️ Truncation may not have completed fully", logPrefix)
-		}
-	}
-
-	return nil
 }
 
 // StoreSentMessageWithContext stores a message that was sent by the user with context cancellation support

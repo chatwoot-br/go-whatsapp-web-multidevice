@@ -149,6 +149,45 @@ func (m *DeviceManager) RemoveDevice(id string) {
 	}
 }
 
+// forgetUnlinked removes a device that was unlinked on the phone, with the chat data of its number. The
+// data stays while another device has the same number linked, since both store it under that number.
+func (m *DeviceManager) forgetUnlinked(instance *DeviceInstance) {
+	// Leaving the list comes before the check: of two devices unlinked together, the last one to leave
+	// finds no other and deletes the data. Their sessions cannot tell, since whatsmeow announces a
+	// logout before it deletes the session.
+	m.RemoveDevice(instance.ID())
+
+	number, storage := instance.JID(), instance.GetChatStorage()
+	if number == "" || storage == nil {
+		return
+	}
+	if m.linkedByAnotherClient(number, instance.GetClient()) {
+		logrus.Infof("[REMOTE_LOGOUT] Kept the chat data of %s, which another device has linked", number)
+		return
+	}
+	if err := storage.DeleteDeviceData(number); err != nil {
+		logrus.Errorf("[REMOTE_LOGOUT] Failed to delete the chat data of %s: %v", number, err)
+		return
+	}
+	logrus.Infof("[REMOTE_LOGOUT] Deleted the chat data of %s", number)
+}
+
+// linkedByAnotherClient compares clients because, after a restart, the first client's events reach one
+// instance while the list holds another.
+func (m *DeviceManager) linkedByAnotherClient(number string, except *whatsmeow.Client) bool {
+	for _, instance := range m.ListDevices() {
+		client := instance.GetClient()
+		if client == nil || client == except || client.Store == nil {
+			continue
+		}
+		// Read once: whatsmeow clears the ID when it deletes a session.
+		if id := client.Store.ID; id != nil && id.ToNonAD().String() == number {
+			return true
+		}
+	}
+	return false
+}
+
 // PurgeDevice cleanly logs out a device, removes its persisted records (store/keys),
 // deletes its chatstorage data, and removes it from the in-memory registry.
 func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) error {
@@ -538,9 +577,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 		handler(ctx, inst, rawEvt)
 	})
 
-	inst.SetOnLoggedOut(func(deviceID string) {
-		m.RemoveDevice(deviceID)
-	})
+	inst.SetOnLoggedOut(func(string) { m.forgetUnlinked(inst) })
 
 	inst.SetClient(client)
 	inst.RefreshIdentity()

@@ -39,4 +39,4 @@ Generated: 2026-06-06
 - Do not reorder or edit old migrations for a live DB; append a new migration.
 - Do not build SQL with untrusted string interpolation. Existing dynamic clauses use fixed fragments plus args.
 - Do not forget the device registry operations when changing purge/load behavior.
-- Do not leave Chatwoot link or retry rows behind when truncating all chats or deleting one device.
+- Do not leave Chatwoot link or retry rows behind when deleting one device.

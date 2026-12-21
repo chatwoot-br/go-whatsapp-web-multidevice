@@ -230,14 +230,6 @@ func (r *deviceChatStorage) GetStorageStatistics() (chatCount int64, messageCoun
 	return r.base.GetStorageStatistics()
 }
 
-func (r *deviceChatStorage) TruncateAllChats() error {
-	return r.base.TruncateAllChats()
-}
-
-func (r *deviceChatStorage) TruncateAllDataWithLogging(logPrefix string) error {
-	return r.base.TruncateAllDataWithLogging(logPrefix)
-}
-
 func (r *deviceChatStorage) InitializeSchema() error {
 	return r.base.InitializeSchema()
 }
