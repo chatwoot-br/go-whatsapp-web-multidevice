@@ -16,7 +16,6 @@ import (
 	fiberUtils "github.com/gofiber/fiber/v2/utils"
 	"github.com/sirupsen/logrus"
 	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/waWa6"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -403,18 +402,22 @@ func endSession(ctx context.Context, client *whatsmeow.Client) error {
 	return nil
 }
 
+// closing orders the mark closeForGood leaves with the reads of dials in progress.
+var closing sync.Mutex
+
 // closeForGood disconnects a client and keeps whoever still holds it, such as the five-minute check or a
 // request in progress, from connecting it again. The session stays saved, and a new client can use it.
 func closeForGood(client *whatsmeow.Client) {
 	if client == nil {
 		return
 	}
-	// whatsmeow reads Deleted before it dials and asks for the payload before it logs in, so neither a new
-	// dial nor one that WhatsApp answers late gets a login. The number can be connected again by then, and
-	// a second login for the same session makes the gateway exit. Disconnect waits for a dial in progress,
-	// so both come before it.
+	// whatsmeow reads Deleted before it dials, and newClient has it read again before the login, so neither a
+	// new dial nor one that WhatsApp answers late logs in. The number can be connected again by then, and a
+	// second login for the same session makes the gateway exit. Disconnect waits for a dial in progress, so
+	// the mark comes before it.
+	closing.Lock()
 	client.Store.Deleted = true
-	client.GetClientPayload = func() *waWa6.ClientPayload { return nil }
+	closing.Unlock()
 	disconnect(client)
 }
 
