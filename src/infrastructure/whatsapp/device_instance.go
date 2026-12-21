@@ -19,6 +19,7 @@ import (
 
 // DeviceInstance bundles a WhatsApp client with device metadata and scoped storage.
 type DeviceInstance struct {
+	clientBuild     sync.Mutex // Held by EnsureClient; taken before mu and the manager's lock
 	mu              sync.RWMutex
 	id              string
 	client          *whatsmeow.Client

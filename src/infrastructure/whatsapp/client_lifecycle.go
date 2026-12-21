@@ -1,6 +1,8 @@
 package whatsapp
 
 import (
+	"errors"
+
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"go.mau.fi/whatsmeow"
@@ -55,6 +57,16 @@ func newClient(session *store.Device, logName string) *whatsmeow.Client {
 	return client
 }
 
+// Connect dials, unless another request has just connected the client: both then use that connection.
+// A QR login that failed there would cancel its channel, and whatsmeow would close the connection that
+// the other request's QR code belongs to.
+func Connect(client *whatsmeow.Client) error {
+	if err := client.Connect(); !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+		return err
+	}
+	return nil
+}
+
 // ConnectAndKeepTrying dials once and returns the outcome. When the dial fails, whatsmeow's own
 // retries go on in the background until the client connects or Disconnect is called.
 //
@@ -62,7 +74,7 @@ func newClient(session *store.Device, logName string) *whatsmeow.Client {
 // Connect alone would leave the device offline after an outage. Client.InitialAutoReconnect does
 // not replace it, because it gives up on some failed handshakes and reports a failed dial as a success.
 func ConnectAndKeepTrying(client *whatsmeow.Client) error {
-	err := client.Connect()
+	err := Connect(client)
 	if err != nil {
 		go client.DangerousInternals().AutoReconnect(client.BackgroundEventCtx)
 	}

@@ -773,6 +773,13 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	}
 
 	inst := m.ensureInstance(deviceID)
+
+	// Requests for the same number wait here while the first one builds the client, and then use it. Two
+	// clients would log in with the same session: WhatsApp ends the first login as replaced, and the
+	// gateway exits on that event.
+	inst.clientBuild.Lock()
+	defer inst.clientBuild.Unlock()
+
 	if existing := inst.GetClient(); existing != nil {
 		inst.RefreshIdentity()
 		return inst, nil
