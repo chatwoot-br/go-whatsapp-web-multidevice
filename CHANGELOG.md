@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v8.9.0+7] - 2026-12-21
 
 ### Fixed
 - **devices: unlinking a number on the phone no longer deletes the conversations of every other number.** When WhatsApp reported the logout, the gateway emptied its whole chat storage: chats, messages, reactions, edit history, Chatwoot message links and the queue of messages waiting to be resent to Chatwoot. It now deletes only the rows of the number that was unlinked. If another device on the same gateway has that number linked, the rows stay until its last device is unlinked. Conversations already deleted by earlier versions do not come back.
