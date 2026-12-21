@@ -577,7 +577,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 		handler(ctx, inst, rawEvt)
 	})
 
-	inst.SetOnLoggedOut(func(string) { m.forgetUnlinked(inst) })
+	inst.SetOnLoggedOut(func() { m.forgetUnlinked(inst) })
 
 	inst.SetClient(client)
 	inst.RefreshIdentity()

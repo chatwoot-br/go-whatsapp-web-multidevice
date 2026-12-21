@@ -137,7 +137,7 @@ func InitWaCLI(ctx context.Context, storeContainer, keysStoreContainer *sqlstore
 	dm := InitializeDeviceManager(storeContainer, keysStoreContainer, deviceRepo)
 	if dm != nil && instanceID != "" {
 		dm.EnsureDefault(instance)
-		instance.SetOnLoggedOut(func(string) { dm.forgetUnlinked(instance) })
+		instance.SetOnLoggedOut(func() { dm.forgetUnlinked(instance) })
 	}
 
 	globalStateMu.Lock()

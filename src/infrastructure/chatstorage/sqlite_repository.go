@@ -978,16 +978,6 @@ func (r *SQLiteRepository) GetChatMessageCountByDevice(deviceID, chatJID string)
 	return r.getCount("SELECT COUNT(*) FROM messages WHERE chat_jid = ? AND device_id = ?", chatJID, deviceID)
 }
 
-// GetTotalMessageCount returns the total number of messages
-func (r *SQLiteRepository) GetTotalMessageCount() (int64, error) {
-	return r.getCount("SELECT COUNT(*) FROM messages")
-}
-
-// GetTotalChatCount returns the total number of chats
-func (r *SQLiteRepository) GetTotalChatCount() (int64, error) {
-	return r.getCount("SELECT COUNT(*) FROM chats")
-}
-
 // GetFilteredChatCount returns the count of chats matching the given filter
 func (r *SQLiteRepository) GetFilteredChatCount(filter *domainChatStorage.ChatFilter) (int64, error) {
 	query := `SELECT COUNT(*) FROM chats c`
@@ -1667,23 +1657,6 @@ func (r *SQLiteRepository) CreateIncomingCallRecord(ctx context.Context, evt *ev
 		CallMetadata: string(metaBytes),
 	}
 	return r.StoreMessage(message)
-}
-
-// GetStorageStatistics returns current storage statistics for logging purposes
-func (r *SQLiteRepository) GetStorageStatistics() (chatCount int64, messageCount int64, err error) {
-	// Count all chats using efficient query
-	chatCount, err = r.GetTotalChatCount()
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to get chat count: %w", err)
-	}
-
-	// Count all messages
-	messageCount, err = r.GetTotalMessageCount()
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to get message count: %w", err)
-	}
-
-	return chatCount, messageCount, nil
 }
 
 // StoreSentMessageWithContext stores a message that was sent by the user with context cancellation support

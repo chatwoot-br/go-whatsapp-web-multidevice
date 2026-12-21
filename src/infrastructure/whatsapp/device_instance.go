@@ -28,7 +28,7 @@ type DeviceInstance struct {
 	jid             string
 	proxyIP         string
 	createdAt       time.Time
-	onLoggedOut     func(deviceID string) // Callback for remote logout cleanup
+	onLoggedOut     func() // Callback for remote logout cleanup
 }
 
 func NewDeviceInstance(deviceID string, client *whatsmeow.Client, chatStorageRepo domainChatStorage.IChatStorageRepository) *DeviceInstance {
@@ -151,7 +151,7 @@ func (d *DeviceInstance) refreshIdentityLocked() {
 	}
 }
 
-func (d *DeviceInstance) SetOnLoggedOut(callback func(deviceID string)) {
+func (d *DeviceInstance) SetOnLoggedOut(callback func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.onLoggedOut = callback
@@ -160,11 +160,10 @@ func (d *DeviceInstance) SetOnLoggedOut(callback func(deviceID string)) {
 func (d *DeviceInstance) TriggerLoggedOut() {
 	d.mu.RLock()
 	callback := d.onLoggedOut
-	deviceID := d.id
 	d.mu.RUnlock()
 
 	if callback != nil {
-		callback(deviceID)
+		callback()
 	}
 }
 
