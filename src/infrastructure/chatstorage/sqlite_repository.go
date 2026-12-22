@@ -1,6 +1,7 @@
 package chatstorage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
 	"github.com/sirupsen/logrus"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -1199,6 +1201,16 @@ func (r *SQLiteRepository) GetChatNameWithPushNameByDevice(deviceID string, jid 
 	return name
 }
 
+// chatNameToStore returns the name of a chat, and the contact's name for a chat an earlier version named after the
+// number itself.
+func (r *SQLiteRepository) chatNameToStore(ctx context.Context, client *whatsmeow.Client, deviceID string, jid types.JID, contactUser, contactName string) string {
+	chatName := r.GetChatNameWithPushNameByDevice(deviceID, jid, jid.String(), contactUser, contactName)
+	if whatsapp.NamedAfterNumber(client, jid, chatName) {
+		return cmp.Or(contactName, whatsapp.ContactName(ctx, client, jid), jid.User)
+	}
+	return chatName
+}
+
 func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Message) error {
 	if evt == nil || evt.Message == nil {
 		return nil
@@ -1226,7 +1238,12 @@ func (r *SQLiteRepository) CreateMessage(ctx context.Context, evt *events.Messag
 	sender := normalizedSender.ToNonAD().String()
 
 	// Get appropriate chat name using pushname if available (device-scoped)
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedChatJID, chatJID, normalizedSender.User, evt.Info.PushName)
+	contactUser, contactName := normalizedSender.User, evt.Info.PushName
+	if evt.Info.IsFromMe && normalizedChatJID.User != normalizedSender.User {
+		// The sender and the push name of a sent message are the number's own.
+		contactUser, contactName = normalizedChatJID.User, whatsapp.ContactName(ctx, client, normalizedChatJID)
+	}
+	chatName := r.chatNameToStore(ctx, client, deviceID, normalizedChatJID, contactUser, contactName)
 
 	// Get existing chat to preserve ephemeral_expiration and archived status if needed (device-scoped)
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
@@ -1601,7 +1618,7 @@ func (r *SQLiteRepository) CreateIncomingCallRecord(ctx context.Context, evt *ev
 		sender = evt.CallCreator.ToNonAD().String()
 	}
 
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedChat, chatJID, normalizedCreator.User, "")
+	chatName := r.chatNameToStore(ctx, client, deviceID, normalizedChat, normalizedCreator.User, "")
 
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
 	if err != nil {
@@ -1695,7 +1712,7 @@ func (r *SQLiteRepository) StoreSentMessageWithContext(ctx context.Context, mess
 	chatJID := normalizedJID.String()
 
 	// Get chat name (no pushname available for sent messages) - device scoped
-	chatName := r.GetChatNameWithPushNameByDevice(deviceID, normalizedJID, chatJID, normalizedJID.User, "")
+	chatName := r.chatNameToStore(ctx, client, deviceID, normalizedJID, normalizedJID.User, "")
 
 	// Check context again before database operations
 	select {
