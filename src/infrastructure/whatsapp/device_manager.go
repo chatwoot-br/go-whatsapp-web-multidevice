@@ -592,14 +592,10 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 		m.mu.RLock()
 		existingByID := m.devices[jid]
 		var matchedDevice *DeviceInstance
-		var orphanDevice *DeviceInstance
 		for _, inst := range m.devices {
 			if inst.JID() == jid {
 				matchedDevice = inst
 				break
-			}
-			if inst.JID() == "" && orphanDevice == nil {
-				orphanDevice = inst
 			}
 		}
 		m.mu.RUnlock()
@@ -614,20 +610,9 @@ func (m *DeviceManager) LoadExistingDevices(ctx context.Context) error {
 			continue
 		}
 
-		// Match orphaned device with this JID
-		if orphanDevice != nil {
-			logrus.Infof("[DEVICE_MANAGER] matching orphaned device %s with JID %s", orphanDevice.ID(), jid)
-			m.applyStoreJID(orphanDevice, jid)
-			if m.storage != nil {
-				_ = m.storage.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
-					DeviceID: orphanDevice.ID(),
-					JID:      jid,
-				})
-			}
-			continue
-		}
-
-		// Create new device instance
+		// A session that no device names is listed on its own, never given to a device without a JID: nothing
+		// tells which number such a device was paired with, if any. A number removed with DELETE /devices keeps
+		// its session, which would otherwise come back under the next device added without pairing.
 		instance := NewDeviceInstance(jid, nil, newDeviceChatStorage(jid, m.storage))
 		m.applyStoreJID(instance, jid)
 		m.AddDevice(instance)
