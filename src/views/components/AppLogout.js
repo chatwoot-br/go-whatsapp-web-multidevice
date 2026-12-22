@@ -31,7 +31,7 @@ export default {
             <a class="ui teal right ribbon label">App</a>
             <div class="header">Logout</div>
             <div class="description">
-                Remove your login session in application
+                Log out of WhatsApp and delete this device's session, chats and messages from this server
             </div>
         </div>
     </div>
