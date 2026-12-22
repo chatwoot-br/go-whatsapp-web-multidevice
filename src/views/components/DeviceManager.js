@@ -19,7 +19,8 @@ export default {
     computed: {
         selectedDevice() {
             if (!this.selectedDeviceId) return null;
-            return this.deviceList.find(d => (d.id || d.device) === this.selectedDeviceId) || null;
+            // The API also accepts a device's JID, so the selection may hold one.
+            return this.deviceList.find(d => (d.id || d.device) === this.selectedDeviceId || d.jid === this.selectedDeviceId) || null;
         },
         isSelectedDeviceLoggedIn() {
             return this.selectedDevice?.state === 'logged_in';
@@ -29,7 +30,14 @@ export default {
         async fetchDevices() {
             try {
                 const res = await window.http.get(`/devices`);
+                const wasListed = this.selectedDevice !== null;
                 this.deviceList = res.data.results || [];
+                // An ID that was never listed stays selected: it was typed in, or created after this
+                // request was sent.
+                if (wasListed && !this.selectedDevice) {
+                    this.selectedDeviceId = '';
+                    this.$emit('device-selected', '');
+                }
                 if (!this.selectedDeviceId && this.deviceList.length > 0) {
                     const first = this.deviceList[0].id || this.deviceList[0].device;
                     this.setDeviceContext(first);
@@ -69,7 +77,7 @@ export default {
                 showErrorInfo('Enter a device_id or create one first.');
                 return;
             }
-            this.setDeviceContext(this.deviceIdInput);
+            this.setDeviceContext(this.deviceIdInput.trim());
         },
         openDeleteModal(deviceId, jid) {
             const device = this.deviceList.find(d => (d.id || d.device) === deviceId);
