@@ -311,8 +311,8 @@ paths:
 
         It does not log out. The phone keeps showing the device under Linked devices, and its session stays
         saved on this server. A device added again with the JID as its ID uses that session and needs no new
-        QR code. A restart of the server also puts the device back on the list and connects it. To end the
-        session, use `POST /devices/{device_id}/logout` instead.
+        QR code. A restart of the server also puts it back on the list, with the JID as its ID, and connects
+        it. To end the session, use `POST /devices/{device_id}/logout` instead.
       parameters:
         - name: device_id
           in: path

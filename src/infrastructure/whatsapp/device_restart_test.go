@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -83,6 +85,79 @@ func TestDeviceNamedByJIDStaysSingleAfterRestart(t *testing.T) {
 			{"filial", otherNumber},
 			{jidOf(thirdNumber), ""},
 		})
+	})
+}
+
+// Intent: at start, the gateway gives a saved session only to the device paired with its number. A number
+// removed with DELETE /devices came back logged in under the next device added without pairing, and its
+// messages went out under that device's ID.
+func TestStartGivesSessionsOnlyToTheirDevices(t *testing.T) {
+	t.Run("number removed, then a device added without pairing", func(t *testing.T) {
+		sessions, chats := newStores(t)
+		manager := whatsapp.NewDeviceManager(sessions, nil, chats)
+		pairDevice(t, manager, "loja", unlinkedNumber, 1)
+		pairDevice(t, manager, "filial", otherNumber, 1)
+		manager.DisconnectAndRemove("filial")
+		if _, err := manager.CreateDevice(context.Background(), "caixa"); err != nil {
+			t.Fatalf("create device: %v", err)
+		}
+
+		requireDevicesAfterRestart(t, sessions, chats, []namedDevice{
+			{"loja", unlinkedNumber},
+			{"caixa", ""},
+			{jidOf(otherNumber), otherNumber},
+		})
+	})
+
+	t.Run("session that no device names, two devices added without pairing", func(t *testing.T) {
+		sessions, chats := newStores(t)
+		manager := whatsapp.NewDeviceManager(sessions, nil, chats)
+		pairDevice(t, manager, "loja", unlinkedNumber, 1)
+		setSession(t, sessions.NewDevice(), otherNumber, 1)
+		for _, id := range []string{"caixa-1", "caixa-2"} {
+			if _, err := manager.CreateDevice(context.Background(), id); err != nil {
+				t.Fatalf("create device: %v", err)
+			}
+		}
+
+		requireDevicesAfterRestart(t, sessions, chats, []namedDevice{
+			{"loja", unlinkedNumber},
+			{"caixa-1", ""},
+			{"caixa-2", ""},
+			{jidOf(otherNumber), otherNumber},
+		})
+	})
+}
+
+// Intent: a device paired by QR code keeps its number when the gateway stops before the first connection
+// after the pairing, such as while WhatsApp is unreachable. Its record is the only thing that ties the
+// session to the device at the next start.
+func TestPairedDeviceKeepsItsNumberWhenStoppedBeforeConnecting(t *testing.T) {
+	sessions, chats := newStores(t)
+	manager := whatsapp.NewDeviceManager(sessions, nil, chats)
+	pairDevice(t, manager, "filial", unlinkedNumber, 1)
+	if _, err := manager.CreateDevice(context.Background(), "loja"); err != nil {
+		t.Fatalf("create device: %v", err)
+	}
+	instance, err := manager.EnsureClient(context.Background(), "loja")
+	if err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	client := instance.GetClient()
+	setSession(t, client.Store, otherNumber, 1)
+	go client.DangerousInternals().DispatchEvent(&events.PairSuccess{ID: *client.Store.ID})
+	select {
+	case message := <-websocket.Broadcast:
+		if message.Code != "LOGIN_SUCCESS" {
+			t.Fatalf("the gateway announced %s, want LOGIN_SUCCESS", message.Code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the gateway never announced the pairing")
+	}
+
+	requireDevicesAfterRestart(t, sessions, chats, []namedDevice{
+		{"filial", unlinkedNumber},
+		{"loja", otherNumber},
 	})
 }
 

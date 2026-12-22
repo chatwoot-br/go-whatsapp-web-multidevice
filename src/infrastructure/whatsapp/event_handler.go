@@ -43,7 +43,7 @@ func handler(ctx context.Context, instance *DeviceInstance, rawEvt any) {
 	case *events.AppStateSyncComplete:
 		handleAppStateSyncComplete(ctx, client, evt)
 	case *events.PairSuccess:
-		handlePairSuccess(ctx, evt)
+		handlePairSuccess(ctx, evt, instance)
 	case *events.LoggedOut:
 		handleLoggedOut(ctx, instance)
 	case *events.Connected, *events.PushNameSetting:
@@ -152,7 +152,11 @@ func handleAppStateSyncComplete(_ context.Context, client *whatsmeow.Client, evt
 	}
 }
 
-func handlePairSuccess(_ context.Context, evt *events.PairSuccess) {
+func handlePairSuccess(_ context.Context, evt *events.PairSuccess, instance *DeviceInstance) {
+	// whatsmeow has saved the session by now. The next start gives a saved session only to the device whose
+	// record names its number, and the first connection after a pairing, which would also save it, can fail
+	// for as long as WhatsApp is unreachable.
+	saveIdentity(instance)
 	websocket.Broadcast <- websocket.BroadcastMessage{
 		Code:    "LOGIN_SUCCESS",
 		Message: fmt.Sprintf("Successfully pair with %s", evt.ID.String()),
@@ -181,27 +185,7 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 	if client == nil {
 		return
 	}
-	if instance != nil {
-		instance.RefreshIdentity()
-
-		// Persist updated JID/DisplayName to database after successful connection.
-		// An instance named by a JID is saved only over the record of a device: InitWaCLI also makes one for
-		// the first session, and saving that would list the session twice.
-		if repo := instance.GetChatStorage(); repo != nil && (!strings.Contains(instance.ID(), "@") || hasDeviceRecord(repo, instance.ID())) {
-			jid := instance.JID()
-			displayName := instance.DisplayName()
-			if jid != "" {
-				if err := repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
-					DeviceID:    instance.ID(),
-					DisplayName: displayName,
-					JID:         jid,
-					CreatedAt:   instance.CreatedAt(),
-				}); err != nil {
-					log.Warnf("Failed to persist device record for %s: %v", instance.ID(), err)
-				}
-			}
-		}
-	}
+	saveIdentity(instance)
 	// Start Chatwoot history auto-sync on first connect for this device when
 	// CHATWOOT_IMPORT_MESSAGES is enabled. TriggerAutoSync self-guards on config,
 	// login state, and a once-per-device latch, so it is safe to call on every
@@ -220,6 +204,28 @@ func handleConnectionEvents(_ context.Context, client *whatsmeow.Client, instanc
 	// Send configured presence when connecting and when the pushname is changed.
 	// This makes sure that outgoing messages always have the right pushname.
 	sendConfiguredPresence(context.Background(), client)
+}
+
+func saveIdentity(instance *DeviceInstance) {
+	if instance == nil {
+		return
+	}
+	instance.RefreshIdentity()
+
+	// An instance named by a JID is saved only over the record of a device: InitWaCLI also makes one for
+	// the first session, and saving that would list the session twice.
+	repo := instance.GetChatStorage()
+	if repo == nil || instance.JID() == "" || (strings.Contains(instance.ID(), "@") && !hasDeviceRecord(repo, instance.ID())) {
+		return
+	}
+	if err := repo.SaveDeviceRecord(&domainChatStorage.DeviceRecord{
+		DeviceID:    instance.ID(),
+		DisplayName: instance.DisplayName(),
+		JID:         instance.JID(),
+		CreatedAt:   instance.CreatedAt(),
+	}); err != nil {
+		log.Warnf("Failed to persist device record for %s: %v", instance.ID(), err)
+	}
 }
 
 func hasDeviceRecord(repo domainChatStorage.IChatStorageRepository, deviceID string) bool {
