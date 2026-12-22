@@ -305,7 +305,14 @@ paths:
       tags:
         - device
       summary: Remove a device
-      description: Remove a device from the server (does not logout from WhatsApp)
+      description: |
+        Takes the device off the list and closes its connection to WhatsApp. It does not connect again while
+        the server runs. Webhooks for what it received before the call can still go out for up to 5 minutes.
+
+        It does not log out. The phone keeps showing the device under Linked devices, and its session stays
+        saved on this server. A device added again with the JID as its ID uses that session and needs no new
+        QR code. A restart of the server also puts the device back on the list and connects it. To end the
+        session, use `POST /devices/{device_id}/logout` instead.
       parameters:
         - name: device_id
           in: path

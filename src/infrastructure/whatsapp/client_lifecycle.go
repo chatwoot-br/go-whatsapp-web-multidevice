@@ -4,6 +4,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waWa6"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -41,6 +42,16 @@ func newClient(session *store.Device, logName string) *whatsmeow.Client {
 	client.EnableAutoReconnect = true
 	client.DisableLoginAutoReconnect = true
 	client.AutoTrustIdentity = true
+	// Asked for right before a login, when nil stops a dial that was answered after closeForGood. whatsmeow
+	// reads this field without a lock, so it is set here, before any dial, and never replaced.
+	client.GetClientPayload = func() *waWa6.ClientPayload {
+		closing.Lock()
+		defer closing.Unlock()
+		if client.Store.Deleted {
+			return nil
+		}
+		return client.Store.GetClientPayload()
+	}
 	return client
 }
 

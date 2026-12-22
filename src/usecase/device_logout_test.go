@@ -2,10 +2,16 @@ package usecase
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 
+	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	domainDevice "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/device"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatstorage"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/sqlite"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -113,9 +119,11 @@ func TestLogoutByNumberBroadcastsSlotID(t *testing.T) {
 }
 
 // Intent, from the bug this fixes: whatsmeow's own logout waits for a redial in progress, so one that
-// WhatsApp accepts and never answers must not keep the session from being deleted.
+// WhatsApp accepts and never answers must not keep the session from being deleted. When WhatsApp answers
+// after that, the redial logs nothing in, because its session is gone.
 func TestLogoutDoesNotWaitForStuckRedial(t *testing.T) {
 	link := newWhatsAppLink(t)
+	link.abandoned = make(chan error, 1)
 	_, devices := newLoggedInDevice(t, link)
 	release := link.dial.hold(t)
 	link.drop(t)
@@ -132,7 +140,62 @@ func TestLogoutDoesNotWaitForStuckRedial(t *testing.T) {
 	result := receive(t, answers, "the logout to answer")
 	assert.Equal(t, []string{testDeviceID}, result.DeletedLocally)
 	assert.Equal(t, "websocket not connected", result.WhatsAppError)
+
 	release()
+	receive(t, link.abandoned, "the redial to end without a login")
+}
+
+// Intent, from the bug this fixes: a login that starts while its device is logged out does not stay connected
+// when the device leaves the list. The logout read the client before the login built one.
+func TestLogoutClosesLoginStartedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	newWhatsAppLink(t)
+	_, container := newSavedSession(t)
+	chats := &slowChatStorage{newChatStorage(t), checkpoint{reached: make(chan struct{}, 1)}}
+	manager := whatsapp.NewDeviceManager(container, nil, chats)
+	devices := NewDeviceService(manager)
+	_, err := devices.AddDevice(ctx, "loja-nova")
+	require.NoError(t, err)
+	receiveBroadcast(t)
+
+	release := chats.deletion.hold(t)
+	loggedOut := make(chan error, 1)
+	go func() {
+		_, err := devices.LogoutDevice(ctx, "loja-nova")
+		loggedOut <- err
+	}()
+	receive(t, chats.deletion.reached, "the logout to delete the chat data")
+	instance, err := manager.EnsureClient(ctx, "loja-nova")
+	require.NoError(t, err)
+	client := instance.GetClient()
+	t.Cleanup(client.Disconnect)
+	require.NoError(t, client.Connect())
+	release()
+
+	require.NoError(t, receive(t, loggedOut, "the logout to answer"))
+	require.False(t, client.IsConnected())
+}
+
+// slowChatStorage can hold a logout where it deletes the chat data.
+type slowChatStorage struct {
+	domainChatStorage.IChatStorageRepository
+	deletion checkpoint
+}
+
+func (s *slowChatStorage) DeleteDeviceData(deviceID string) error {
+	s.deletion.pass()
+	return s.IChatStorageRepository.DeleteDeviceData(deviceID)
+}
+
+func newChatStorage(t *testing.T) domainChatStorage.IChatStorageRepository {
+	t.Helper()
+	uri := sqlite.FormatChatStorageURI("file:"+filepath.Join(t.TempDir(), "chatstorage.db"), true, true)
+	db, err := sql.Open(sqlite.DriverName, uri)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	chats := chatstorage.NewStorageRepository(db)
+	require.NoError(t, chats.InitializeSchema())
+	return chats
 }
 
 func newLoggedInDevice(t *testing.T, link *whatsAppLink) (*whatsmeow.Client, domainDevice.IDeviceUsecase) {

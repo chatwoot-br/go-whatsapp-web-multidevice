@@ -139,13 +139,26 @@ func (m *DeviceManager) ResolveDevice(deviceID string) (*DeviceInstance, string,
 	return nil, "", fmt.Errorf("device id is required")
 }
 
-func (m *DeviceManager) RemoveDevice(id string) {
+// RemoveDevice returns the slot it took off the list, or nil.
+func (m *DeviceManager) RemoveDevice(id string) *DeviceInstance {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	removed := m.devices[id]
 	delete(m.devices, id)
 
 	if m.storage != nil && strings.TrimSpace(id) != "" {
 		_ = m.storage.DeleteDeviceRecord(id)
+	}
+	return removed
+}
+
+// DisconnectAndRemove takes a slot off the list and ends its connection for good. The session stays saved,
+// so WhatsApp keeps the device linked: adding it again or restarting the gateway logs it in once more.
+func (m *DeviceManager) DisconnectAndRemove(id string) {
+	// Leaving the list comes before reading the client. EnsureClient sets a client and then checks the
+	// list, so a client built during the removal is seen by one of the two.
+	if removed := m.RemoveDevice(id); removed != nil {
+		closeForGood(removed.GetClient())
 	}
 }
 
@@ -308,7 +321,10 @@ func (m *DeviceManager) PurgeDevice(ctx context.Context, deviceID string) (domai
 		}
 		return result, fmt.Errorf("the session of device %s was deleted from this server, but its chat data was not: %w", deviceID, err)
 	}
-	m.RemoveDevice(deviceID)
+	// A request may have given the slot a client after the logout read the one above.
+	if removed := m.RemoveDevice(deviceID); removed != nil && removed.GetClient() != client {
+		closeForGood(removed.GetClient())
+	}
 	return result, nil
 }
 
@@ -401,6 +417,39 @@ func endSession(ctx context.Context, client *whatsmeow.Client) error {
 	if client == nil {
 		return nil
 	}
+	disconnect(client)
+	if client.Store != nil && client.Store.ID != nil {
+		if err := client.Store.Delete(ctx); err != nil {
+			return err
+		}
+	}
+	// A redial that had already passed whatsmeow's check for a deleted session can still connect.
+	go client.Disconnect()
+	return nil
+}
+
+// closing orders the mark closeForGood leaves with the reads of dials in progress.
+var closing sync.Mutex
+
+// closeForGood disconnects a client and keeps whoever still holds it, such as the five-minute check or a
+// request in progress, from connecting it again. The session stays saved, and a new client can use it.
+func closeForGood(client *whatsmeow.Client) {
+	if client == nil {
+		return
+	}
+	// whatsmeow reads Deleted before it dials, and newClient has it read again before the login, so neither a
+	// new dial nor one that WhatsApp answers late logs in. The number can be connected again by then, and a
+	// second login for the same session makes the gateway exit. Disconnect waits for a dial in progress, so
+	// the mark comes before it.
+	closing.Lock()
+	client.Store.Deleted = true
+	closing.Unlock()
+	disconnect(client)
+}
+
+// disconnect returns after disconnectWait at the latest. The connection then closes when the redial it was
+// waiting for ends.
+func disconnect(client *whatsmeow.Client) {
 	disconnected := make(chan struct{})
 	go func() {
 		client.Disconnect()
@@ -410,14 +459,6 @@ func endSession(ctx context.Context, client *whatsmeow.Client) error {
 	case <-disconnected:
 	case <-time.After(disconnectWait):
 	}
-	if client.Store != nil && client.Store.ID != nil {
-		if err := client.Store.Delete(ctx); err != nil {
-			return err
-		}
-	}
-	// A redial that had already passed whatsmeow's check for a deleted session can still connect.
-	go client.Disconnect()
-	return nil
 }
 
 // deleteSavedSessions deletes every session saved for a number, and the keys that go with it, from the given
@@ -793,6 +834,9 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 	inst.SetOnLoggedOut(func() { m.forgetUnlinked(inst) })
 
 	inst.SetClient(client)
+	if listed, _ := m.GetDevice(inst.ID()); listed != inst {
+		return nil, fmt.Errorf("device %s was removed", deviceID)
+	}
 	inst.RefreshIdentity()
 
 	return inst, nil

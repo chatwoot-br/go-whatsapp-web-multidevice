@@ -193,6 +193,14 @@ func (service *serviceApp) Logout(ctx context.Context, deviceID string) (respons
 }
 
 func (service *serviceApp) Reconnect(_ context.Context, deviceID string) (err error) {
+	// The gateway's start dials its list one by one, so a device can be removed before its turn.
+	// ensureClient would put it back on the list.
+	if service.deviceManager != nil {
+		if _, listed := service.deviceManager.GetDevice(deviceID); !listed {
+			return fmt.Errorf("device %s not found", deviceID)
+		}
+	}
+
 	instance, client, err := service.ensureClient(context.Background(), deviceID)
 	if err != nil {
 		return err
