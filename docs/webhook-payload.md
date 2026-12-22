@@ -157,7 +157,7 @@ Fields commonly found inside the `payload` object:
 | `from`      | string   | Full JID of the sender (e.g., `628123456789@s.whatsapp.net`)                  |
 | `from_lid`  | string   | LID (Linked ID) of the sender if available                                    |
 | `from_name` | string   | Display name (pushname) of the sender                                         |
-| `chat_name` | string   | Name of the contact a message with `is_from_me: true` was sent to, omitted when no name is known. A message to a group or channel has `Group <id>` or `Newsletter <id>` instead of its name |
+| `chat_name` | string   | Name the phone knows the receiver of a message with `is_from_me: true` by: the one saved in its address book, then the one the contact gives itself. Omitted when it knows none, and for groups and channels |
 | `timestamp` | string   | RFC3339 formatted timestamp (e.g., `2023-10-15T10:30:00Z`)                    |
 | `is_from_me` | boolean | Whether the message was sent by the current user (paired phone or REST API)   |
 

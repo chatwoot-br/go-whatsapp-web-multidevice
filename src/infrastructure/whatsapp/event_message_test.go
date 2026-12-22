@@ -6,68 +6,16 @@ import (
 	"time"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
-	domainChatStorage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chatstorage"
 	"github.com/stretchr/testify/assert"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// chatNameStubRepo implements only the IChatStorageRepository methods touched
-// by buildEventPayload's chat_name lookup. Everything else panics if invoked —
-// loud failure on accidental expansion of the call surface.
-type chatNameStubRepo struct {
-	domainChatStorage.IChatStorageRepository // embed to satisfy unused methods at compile time
-	number                                   string
-	chat                                     *domainChatStorage.Chat
-}
-
-func (r *chatNameStubRepo) GetChatByDevice(deviceID, jid string) (*domainChatStorage.Chat, error) {
-	if r.chat != nil && deviceID == r.number && jid == r.chat.JID {
-		return r.chat, nil
-	}
-	return nil, nil
-}
-
-// pairedClient has a number and knows no contact by name.
-func pairedClient(number types.JID) *whatsmeow.Client {
-	return &whatsmeow.Client{Store: &store.Device{ID: &number}}
-}
-
-// Intent: chat_name falls back to the name the history sync stored for the chat (commit 25f494b).
-func TestBuildEventPayload_ChatName_FromStorage(t *testing.T) {
-	chatJID := types.NewJID("5511999999999", types.DefaultUserServer)
-	number := types.NewJID("5511955555555", types.DefaultUserServer)
-	repo := &chatNameStubRepo{number: number.String(), chat: &domainChatStorage.Chat{JID: chatJID.String(), Name: "Saved Contact"}}
-
-	evt := &events.Message{
-		Info: types.MessageInfo{
-			MessageSource: types.MessageSource{
-				Chat:     chatJID,
-				Sender:   number,
-				IsFromMe: true,
-			},
-			ID:        "MSG-CHATNAME-1",
-			Timestamp: time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC),
-		},
-		Message: &waE2E.Message{Conversation: protoString("hello")},
-	}
-
-	_, payload, err := buildEventPayload(context.Background(), pairedClient(number), evt, repo)
-	if err != nil {
-		t.Fatalf("buildEventPayload: %v", err)
-	}
-	if got := payload["chat_name"]; got != "Saved Contact" {
-		t.Errorf("chat_name = %v, want %q", got, "Saved Contact")
-	}
-}
-
-// Intent: a message is still forwarded, without chat_name, when no source has a name and the client is gone
-// (commit 25f494b).
-func TestBuildEventPayload_ChatName_StorageMissNilClient(t *testing.T) {
+// Intent: a message is still forwarded, without chat_name, when the client is gone (commit 25f494b).
+func TestBuildEventPayload_ChatName_NilClient(t *testing.T) {
 	chatJID := types.NewJID("5511888888888", types.DefaultUserServer)
 
 	evt := &events.Message{
@@ -83,36 +31,43 @@ func TestBuildEventPayload_ChatName_StorageMissNilClient(t *testing.T) {
 		Message: &waE2E.Message{Conversation: protoString("hello")},
 	}
 
-	_, payload, err := buildEventPayload(context.Background(), nil, evt, &chatNameStubRepo{})
+	_, payload, err := buildEventPayload(context.Background(), nil, evt, nil)
 	if err != nil {
 		t.Fatalf("buildEventPayload: %v", err)
 	}
-	if _, ok := payload["chat_name"]; ok {
-		t.Errorf("chat_name should be absent when storage missing and no client; got %v", payload["chat_name"])
+	if got, ok := payload["chat_name"]; ok {
+		t.Errorf("chat_name without a client = %v, want none", got)
 	}
 }
 
 // Intent: only messages the number sent carry chat_name; a received one names its sender in from_name
 // (commit 25f494b).
 func TestBuildEventPayload_ChatName_OnlySetForOutgoing(t *testing.T) {
-	chatJID := types.NewJID("5511777777777", types.DefaultUserServer)
-	number := types.NewJID("5511955555555", types.DefaultUserServer)
-	repo := &chatNameStubRepo{number: number.String(), chat: &domainChatStorage.Chat{JID: chatJID.String(), Name: "Should Not Appear"}}
+	ctx := context.Background()
+	contact := types.NewJID("5511977777777", types.DefaultUserServer)
+	device := newTestStoreDevice(newTestSQLStore(t), types.NewJID("5511955555555", types.DefaultUserServer), "Loja Exemplo")
+	if err := device.Save(ctx); err != nil {
+		t.Fatalf("save session: %v", err)
+	}
+	if err := device.Contacts.PutContactName(ctx, contact, "Ana", "Ana Exemplo"); err != nil {
+		t.Fatalf("save the contact in the address book: %v", err)
+	}
 
 	evt := &events.Message{
 		Info: types.MessageInfo{
 			MessageSource: types.MessageSource{
-				Chat:     chatJID,
-				Sender:   chatJID,
+				Chat:     contact,
+				Sender:   contact,
 				IsFromMe: false,
 			},
-			ID:        "MSG-CHATNAME-3",
+			ID:        "3EB0C1D2E3F4A5B60701",
+			PushName:  "Ana",
 			Timestamp: time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC),
 		},
-		Message: &waE2E.Message{Conversation: protoString("hi")},
+		Message: &waE2E.Message{Conversation: protoString("O pedido 1042 chegou?")},
 	}
 
-	_, payload, err := buildEventPayload(context.Background(), pairedClient(number), evt, repo)
+	_, payload, err := buildEventPayload(ctx, &whatsmeow.Client{Store: device}, evt, nil)
 	if err != nil {
 		t.Fatalf("buildEventPayload: %v", err)
 	}

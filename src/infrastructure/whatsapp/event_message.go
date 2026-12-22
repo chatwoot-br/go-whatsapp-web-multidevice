@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -89,7 +90,7 @@ func createWebhookEvent(ctx context.Context, client *whatsmeow.Client, evt *even
 	return webhookEvent, nil
 }
 
-func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *events.Message, chatStorageRepo domainChatStorage.IChatStorageRepository) (string, map[string]any, error) {
+func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *events.Message, _ domainChatStorage.IChatStorageRepository) (string, map[string]any, error) {
 	payload := make(map[string]any)
 
 	msg := utils.UnwrapMessage(evt.Message)
@@ -109,7 +110,7 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 
 	// from_name is the number's own name here, so the receiver learns the contact's name from chat_name.
 	if evt.Info.IsFromMe {
-		if chatName := outgoingChatName(ctx, client, evt.Info, chatStorageRepo); chatName != "" {
+		if chatName := outgoingChatName(ctx, client, evt.Info.Chat); chatName != "" {
 			payload["chat_name"] = chatName
 		}
 	}
@@ -181,26 +182,20 @@ func buildEventPayload(ctx context.Context, client *whatsmeow.Client, evt *event
 	return EventTypeMessage, payload, nil
 }
 
-// outgoingChatName returns the name of the contact a message was sent to, or "" when no name is known.
-func outgoingChatName(ctx context.Context, client *whatsmeow.Client, info types.MessageInfo, chatStorageRepo domainChatStorage.IChatStorageRepository) string {
+// outgoingChatName returns the name the number's phone knows the receiver of a message by, or "" when it knows none.
+// The name stored for the chat is left out: up to v8.9.0+7 it could be the number's own profile name, current or former.
+func outgoingChatName(ctx context.Context, client *whatsmeow.Client, chat types.JID) string {
 	if client == nil || client.Store == nil || client.Store.ID == nil {
 		return ""
 	}
-	chatJID := NormalizeJIDFromLID(ctx, info.Chat.ToNonAD(), client)
-	if name := ContactName(ctx, client, chatJID); name != "" || chatStorageRepo == nil {
-		return name
+	chat = NormalizeJIDFromLID(ctx, chat.ToNonAD(), client)
+	name := ContactName(ctx, client, chat)
+	if chat.User == client.Store.ID.User {
+		// whatsmeow saves the number's own profile name as a contact in the background, so the first message the number
+		// sends itself can come before it.
+		return cmp.Or(name, client.Store.PushName)
 	}
-
-	// The storage handed to a session can be bound to another ID than the JID its chats are stored under.
-	chat, err := chatStorageRepo.GetChatByDevice(client.Store.ID.ToNonAD().String(), chatJID.String())
-	if err != nil {
-		log.Warnf("Failed to read the name of chat %s: %v", chatJID, err)
-		return ""
-	}
-	if chat == nil || isPhoneNumber(chat.Name) || NamedAfterNumber(client, chatJID, chat.Name) {
-		return ""
-	}
-	return chat.Name
+	return name
 }
 
 func buildFromFields(ctx context.Context, client *whatsmeow.Client, evt *events.Message, payload map[string]any) {
