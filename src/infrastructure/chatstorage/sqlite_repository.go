@@ -1168,8 +1168,13 @@ func (r *SQLiteRepository) GetChatNameWithPushNameByDevice(deviceID string, jid 
 	// First, check if chat already exists with a name (device-scoped!)
 	existingChat, err := r.GetChatByDevice(deviceID, chatJID)
 	if err == nil && existingChat != nil && existingChat.Name != "" {
-		// If we have a pushname and the existing name is just a phone number/JID user, update it
-		if pushName != "" && (existingChat.Name == jid.ToNonAD().User || existingChat.Name == senderUser) {
+		// If we have a pushname and the existing name is just a phone number/JID user, update it.
+		// Any name made only of digits counts in a chat with one person: up to v8.9.0+7 a chat merged from history
+		// kept the digits of the person's hidden identifier (LID). In a group the pushname is the sender's, not the
+		// group's.
+		withOnePerson := jid.Server == types.DefaultUserServer || jid.Server == types.HiddenUserServer
+		if pushName != "" && (existingChat.Name == jid.ToNonAD().User || existingChat.Name == senderUser ||
+			withOnePerson && isPhoneNumberString(existingChat.Name)) {
 			return pushName
 		}
 		return existingChat.Name
@@ -1830,10 +1835,13 @@ func (r *SQLiteRepository) MergeLIDChat(deviceID, lidJID, phoneJID string) error
 		return fmt.Errorf("failed to update messages: %w", err)
 	}
 
+	// A LID chat that only digits name carries the digits of the hidden identifier, not the contact's phone number.
+	lidChatNamed := lidChat.Name != "" && !isPhoneNumberString(lidChat.Name)
+
 	// If phone chat exists, update its metadata with LID chat's if newer
 	if phoneChat != nil {
 		// Use LID chat's name if phone chat has a phone number as name
-		if lidChat.Name != "" && isPhoneNumberString(phoneChat.Name) {
+		if lidChatNamed && isPhoneNumberString(phoneChat.Name) {
 			phoneChat.Name = lidChat.Name
 		}
 		// Use later timestamp
@@ -1854,10 +1862,14 @@ func (r *SQLiteRepository) MergeLIDChat(deviceID, lidJID, phoneJID string) error
 		}
 	} else {
 		// Phone chat doesn't exist, rename LID chat to phone JID
+		name := lidChat.Name
+		if phone, err := types.ParseJID(phoneJID); err == nil && isPhoneNumberString(name) {
+			name = phone.User
+		}
 		_, err = tx.Exec(`
-			UPDATE chats SET jid = ?
+			UPDATE chats SET jid = ?, name = ?
 			WHERE jid = ? AND device_id = ?
-		`, phoneJID, lidJID, deviceID)
+		`, phoneJID, name, lidJID, deviceID)
 		if err != nil {
 			return fmt.Errorf("failed to rename chat: %w", err)
 		}
@@ -1903,8 +1915,8 @@ func (r *SQLiteRepository) GetLIDChats(deviceID string) ([]*domainChatStorage.Ch
 	return chats, rows.Err()
 }
 
-// isPhoneNumberString checks if a string looks like a phone number (digits only, optional leading +).
-// Used by MergeLIDChat to decide when an existing phone-chat name should be overwritten.
+// isPhoneNumberString checks if a string looks like a phone number (digits only, optional leading +), which is what
+// a chat is named when no name is known: a phone number or the digits of a hidden identifier (LID).
 func isPhoneNumberString(s string) bool {
 	if s == "" {
 		return false

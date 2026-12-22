@@ -678,12 +678,36 @@ func deduplicateLIDChats(ctx context.Context, chatStorageRepo domainChatStorage.
 			} else {
 				merged++
 				log.Debugf("Merged LID chat %s into %s", chat.JID, phoneJIDStr)
+				nameMergedChat(ctx, chatStorageRepo, client, deviceID, phoneJID)
 			}
 		}
 	}
 
 	if merged > 0 {
 		log.Infof("Deduplicated %d LID-based chats", merged)
+	}
+}
+
+// nameMergedChat names a merged chat that only a number names after the contact, as the phone knows the contact. The
+// history often lists a chat with a hidden identifier (LID) without a name although the phone knows the contact.
+func nameMergedChat(ctx context.Context, chatStorageRepo domainChatStorage.IChatStorageRepository, client *whatsmeow.Client, deviceID string, phoneJID types.JID) {
+	ctx, cancel := context.WithTimeout(ctx, lidResolveTimeout)
+	defer cancel()
+	name := ContactName(ctx, client, phoneJID)
+	if name == "" {
+		return
+	}
+	chat, err := chatStorageRepo.GetChatByDevice(deviceID, phoneJID.String())
+	if err != nil || chat == nil {
+		log.Warnf("Failed to read merged chat %s: %v", phoneJID, err)
+		return
+	}
+	if chat.Name != "" && !isPhoneNumber(chat.Name) {
+		return
+	}
+	chat.Name = name
+	if err := chatStorageRepo.StoreChat(chat); err != nil {
+		log.Warnf("Failed to name merged chat %s: %v", phoneJID, err)
 	}
 }
 
