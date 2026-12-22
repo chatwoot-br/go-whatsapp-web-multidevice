@@ -177,8 +177,9 @@ func (m *DeviceManager) forgetUnlinked(instance *DeviceInstance) {
 	logrus.Infof("[REMOTE_LOGOUT] Deleted the chat data of %s", number)
 }
 
-// deleteUnlinkedKeys deletes from the separate keys store what whatsmeow leaves there, since it deletes an
-// unlinked session from the main store alone. The keys of the number's other linked sessions stay.
+// deleteUnlinkedKeys deletes from the separate keys store what whatsmeow leaves there: a session restored
+// when the gateway started is deleted from the main store alone. The keys of the number's other linked
+// sessions stay.
 //
 // The caller reads session before this reads the main store: whatsmeow may be deleting it meanwhile, and
 // clears its ID only once the row is gone.
@@ -733,9 +734,7 @@ func (m *DeviceManager) EnsureClient(ctx context.Context, deviceID string) (*Dev
 
 	configureDeviceProps()
 
-	if err := m.configureKeysStore(ctx, storeDevice); err != nil {
-		return nil, fmt.Errorf("failed to configure keys store: %w", err)
-	}
+	attachKeysStore(ctx, m.store, m.keys, storeDevice)
 
 	client := newClient(storeDevice, fmt.Sprintf("Client-%s", deviceID))
 
@@ -841,18 +840,6 @@ func (m *DeviceManager) getOrCreateStoreDevice(ctx context.Context, deviceID str
 	}
 
 	return m.store.NewDevice(), nil
-}
-
-func (m *DeviceManager) configureKeysStore(ctx context.Context, device *store.Device) error {
-	if m.keys == nil || device == nil || device.ID == nil {
-		return nil
-	}
-
-	innerStore := sqlstore.NewSQLStore(m.keys, *device.ID)
-	syncKeysDevice(ctx, m.store, m.keys, *device.ID)
-
-	applyKeyCacheStore(device, innerStore)
-	return nil
 }
 
 func findStoreDeviceByJID(ctx context.Context, container *sqlstore.Container, jid types.JID) (*store.Device, error) {

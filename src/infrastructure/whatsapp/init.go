@@ -28,8 +28,6 @@ type ExtractedMedia struct {
 var (
 	globalStateMu sync.RWMutex
 	cli           *whatsmeow.Client
-	db            *sqlstore.Container // Add global database reference for cleanup
-	keysDB        *sqlstore.Container
 	deviceManager *DeviceManager
 	log           waLog.Logger
 	startupTime   = time.Now().Unix()
@@ -83,17 +81,7 @@ func InitWaCLI(ctx context.Context, storeContainer, keysStoreContainer *sqlstore
 	store.DeviceProps.PlatformType = &config.AppPlatform
 	store.DeviceProps.Os = &osName
 
-	// Keep references for global state update after client creation
-	primaryDB := storeContainer
-	keysContainer := keysStoreContainer
-
-	// Configure a separated database for accelerating encryption caching
-	if keysContainer != nil && device.ID != nil {
-		innerStore := sqlstore.NewSQLStore(keysStoreContainer, *device.ID)
-
-		syncKeysDevice(ctx, primaryDB, keysContainer, *device.ID)
-		applyKeyCacheStore(device, innerStore)
-	}
+	attachKeysStore(ctx, storeContainer, keysStoreContainer, device)
 
 	instanceID := ""
 	if device.ID != nil {
@@ -137,8 +125,6 @@ func InitWaCLI(ctx context.Context, storeContainer, keysStoreContainer *sqlstore
 
 	globalStateMu.Lock()
 	cli = client
-	db = primaryDB
-	keysDB = keysContainer
 	globalStateMu.Unlock()
 
 	return client

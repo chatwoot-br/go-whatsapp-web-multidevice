@@ -143,14 +143,18 @@ func setSession(t *testing.T, session *store.Device, number string, linkedDevice
 	t.Helper()
 	jid := types.JID{User: number, Device: linkedDevice, Server: types.DefaultUserServer}
 	session.ID = &jid
-	session.Account = &waAdv.ADVSignedDeviceIdentity{
+	session.Account = linkedAccount()
+	if err := session.Save(context.Background()); err != nil {
+		t.Fatalf("save session: %v", err)
+	}
+}
+
+func linkedAccount() *waAdv.ADVSignedDeviceIdentity {
+	return &waAdv.ADVSignedDeviceIdentity{
 		Details:             []byte{1},
 		AccountSignature:    make([]byte, 64),
 		AccountSignatureKey: make([]byte, 32),
 		DeviceSignature:     make([]byte, 64),
-	}
-	if err := session.Save(context.Background()); err != nil {
-		t.Fatalf("save session: %v", err)
 	}
 }
 
@@ -159,6 +163,11 @@ func setSession(t *testing.T, session *store.Device, number string, linkedDevice
 func savePairedDevice(t *testing.T, sessions *sqlstore.Container, chats domainChatStorage.IChatStorageRepository, number string) {
 	t.Helper()
 	setSession(t, sessions.NewDevice(), number, 1)
+	saveDeviceRecord(t, chats, number)
+}
+
+func saveDeviceRecord(t *testing.T, chats domainChatStorage.IChatStorageRepository, number string) {
+	t.Helper()
 	if err := chats.SaveDeviceRecord(&domainChatStorage.DeviceRecord{DeviceID: number, JID: jidOf(number)}); err != nil {
 		t.Fatalf("save device record: %v", err)
 	}

@@ -7,5 +7,5 @@ var EnsureLogger = ensureLogger
 func ResetGlobalState() {
 	globalStateMu.Lock()
 	defer globalStateMu.Unlock()
-	cli, db, keysDB, deviceManager = nil, nil, nil, nil
+	cli, deviceManager = nil, nil
 }
