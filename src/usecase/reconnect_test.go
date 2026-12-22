@@ -196,3 +196,22 @@ func TestStartSkipsRemovedDevice(t *testing.T) {
 	assert.Error(t, NewAppService(nil, manager).Reconnect(ctx, testDeviceID))
 	assert.Empty(t, manager.ListDevices())
 }
+
+// Intent: of two requests that connect a number at once, the one that comes second finds it connected. It
+// answers as a success and leaves that connection open.
+func TestSecondRequestUsesTheOpenConnection(t *testing.T) {
+	link := newWhatsAppLink(t)
+	client, _, logins := newPairedManager(t)
+	if err := whatsapp.ConnectAndKeepTrying(client); err != nil {
+		t.Fatalf("first request: %v", err)
+	}
+	link.acceptLogin(t)
+	receive(t, logins, "the number to log in")
+
+	if err := whatsapp.ConnectAndKeepTrying(client); err != nil {
+		t.Fatalf("second request: %v", err)
+	}
+	if !client.IsConnected() {
+		t.Fatal("the second request closed the connection of the first")
+	}
+}

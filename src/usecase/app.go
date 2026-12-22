@@ -101,7 +101,7 @@ func (service *serviceApp) Login(ctx context.Context, deviceID string) (response
 		}
 	}()
 
-	if err = client.Connect(); err != nil {
+	if err = whatsapp.Connect(client); err != nil {
 		qrCancel()
 		logger.Error("Error when connect to whatsapp", err)
 		return response, pkgError.ErrReconnect
@@ -143,7 +143,7 @@ func (service *serviceApp) LoginWithCode(ctx context.Context, deviceID string, p
 
 	// Connect before requesting pairing code.
 	if !client.IsConnected() {
-		if err = client.Connect(); err != nil {
+		if err = whatsapp.Connect(client); err != nil {
 			return loginCode, err
 		}
 	}
