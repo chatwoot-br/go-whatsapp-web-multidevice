@@ -89,8 +89,7 @@ func TestDeviceNamedByJIDStaysSingleAfterRestart(t *testing.T) {
 }
 
 // Intent: at start, the gateway gives a saved session only to the device paired with its number. A number
-// removed with DELETE /devices came back logged in under the next device added without pairing, and its
-// messages went out under that device's ID.
+// removed with DELETE /devices came back logged in under the next device added without pairing.
 func TestStartGivesSessionsOnlyToTheirDevices(t *testing.T) {
 	t.Run("number removed, then a device added without pairing", func(t *testing.T) {
 		sessions, chats := newStores(t)
