@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Intent (CHA-185): a chat the phone's history created by the contact's hidden identifier (LID) shows the contact's
+// Intent: a chat the phone's history created by the contact's hidden identifier (LID) shows the contact's
 // name, or the contact's phone number, once the gateway learns that number.
 func TestHistoryChatByHiddenIdentifierIsNamedAfterContact(t *testing.T) {
 	whatsapp.EnsureLogger()
@@ -75,7 +75,7 @@ func TestHistoryChatByHiddenIdentifierIsNamedAfterContact(t *testing.T) {
 	})
 }
 
-// Intent (CHA-185): a chat an earlier version left named after the digits of the contact's hidden identifier takes
+// Intent: a chat an earlier version left named after the digits of the contact's hidden identifier takes
 // the contact's profile name from the contact's next message.
 func TestMessageRenamesChatNamedAfterHiddenIdentifier(t *testing.T) {
 	whatsapp.EnsureLogger()

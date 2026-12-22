@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Intent (CHA-185): a chat with a phone number keeps that number as its name when the history's chat with the same
+// Intent: a chat with a phone number keeps that number as its name when the history's chat with the same
 // contact's hidden identifier (LID), which only the identifier's digits name, is merged into it.
 func TestMergeLIDChat_KeepsNumberOverHiddenIdentifier(t *testing.T) {
 	repo, db := newTestRepo(t)
